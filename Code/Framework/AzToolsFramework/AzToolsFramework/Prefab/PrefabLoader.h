@@ -15,6 +15,7 @@
 #include <AzCore/Memory/SystemAllocator.h>
 #include <AzCore/std/containers/unordered_map.h>
 #include <AzCore/std/containers/unordered_set.h>
+#include <AzCore/std/parallel/mutex.h>
 #include <AzCore/std/string/string.h>
 #include <AzToolsFramework/Prefab/PrefabDomTypes.h>
 #include <Prefab/ScriptingPrefabLoader.h>
@@ -223,11 +224,20 @@ namespace AzToolsFramework
             //! Retrieves Dom content and its path from a template id
             AZStd::optional<AZStd::pair<PrefabDom, AZ::IO::Path>> StoreTemplateIntoFileFormat(TemplateId templateId);
 
+            //! While a load runs (these calls nest), GenerateRelativePath asks the Asset Processor once per path: every
+            //! nested instance of a prefab asks for its source prefab's path again, and each answer is a round trip.
+            void BeginRelativePathCache();
+            void EndRelativePathCache();
+
             PrefabSystemComponentInterface* m_prefabSystemComponentInterface = nullptr;
             ScriptingPrefabLoader m_scriptingPrefabLoader;
             AZ::IO::Path m_projectPathWithOsSeparator;
             AZ::IO::Path m_projectPathWithSlashSeparator;
             AZStd::unordered_map<AZStd::string, TemplateFileHandlers> m_templateFileHandlers; //!< Keyed by lower-cased file extension.
+
+            AZStd::unordered_map<AZStd::string, AZ::IO::Path> m_relativePathCache; //!< The Asset Processor's answers, while a load runs.
+            int m_relativePathCacheDepth = 0; //!< Loads running; the cache is dropped when the outermost one ends.
+            AZStd::mutex m_relativePathCacheMutex;
         };
     } // namespace Prefab
 } // namespace AzToolsFramework

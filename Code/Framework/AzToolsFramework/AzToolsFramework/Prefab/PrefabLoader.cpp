@@ -14,6 +14,7 @@
 #include <AzCore/Settings/SettingsRegistryMergeUtils.h>
 #include <AzCore/StringFunc/StringFunc.h>
 #include <AzCore/Utils/Utils.h>
+#include <AzCore/std/parallel/scoped_lock.h>
 #include <AzCore/std/string/conversions.h>
 
 #include <AzFramework/Asset/AssetSystemBus.h>
@@ -156,8 +157,25 @@ namespace AzToolsFramework
         TemplateId PrefabLoader::LoadTemplateFromFile(AZ::IO::PathView filePath)
         {
             AZStd::unordered_set<AZ::IO::Path> progressedFilePathsSet;
+            BeginRelativePathCache();
             TemplateId newTemplateId = LoadTemplateFromFile(filePath, progressedFilePathsSet);
+            EndRelativePathCache();
             return newTemplateId;
+        }
+
+        void PrefabLoader::BeginRelativePathCache()
+        {
+            AZStd::scoped_lock lock(m_relativePathCacheMutex);
+            ++m_relativePathCacheDepth;
+        }
+
+        void PrefabLoader::EndRelativePathCache()
+        {
+            AZStd::scoped_lock lock(m_relativePathCacheMutex);
+            if (--m_relativePathCacheDepth == 0)
+            {
+                m_relativePathCache.clear();
+            }
         }
 
         void PrefabLoader::ReloadTemplateFromFile(AZ::IO::PathView relativePath)
@@ -473,7 +491,9 @@ namespace AzToolsFramework
             AZStd::string_view content, AZ::IO::PathView originPath)
         {
             AZStd::unordered_set<AZ::IO::Path> progressedFilePathsSet;
+            BeginRelativePathCache();
             TemplateId newTemplateId = LoadTemplateFromString(content, originPath, progressedFilePathsSet);
+            EndRelativePathCache();
             return newTemplateId;
         }
 
@@ -1042,6 +1062,20 @@ namespace AzToolsFramework
 
         AZ::IO::Path PrefabLoader::GenerateRelativePath(AZ::IO::PathView path)
         {
+            // While a load runs, each path is asked of the Asset Processor once.
+            AZStd::string cacheKey;
+            {
+                AZStd::scoped_lock lock(m_relativePathCacheMutex);
+                if (m_relativePathCacheDepth > 0)
+                {
+                    cacheKey = path.Native();
+                    if (auto found = m_relativePathCache.find(cacheKey); found != m_relativePathCache.end())
+                    {
+                        return found->second;
+                    }
+                }
+            }
+
             bool pathFound = false;
 
             AZStd::string relativePath;
@@ -1088,6 +1122,15 @@ namespace AzToolsFramework
                 }
             }
 
+            // Only the Asset Processor's answers are kept: a fallback is asked again, so its error is logged as before.
+            if (!cacheKey.empty() && pathFound && !relativePath.empty())
+            {
+                AZStd::scoped_lock lock(m_relativePathCacheMutex);
+                if (m_relativePathCacheDepth > 0)
+                {
+                    m_relativePathCache.emplace(AZStd::move(cacheKey), finalPath);
+                }
+            }
             return finalPath;
         }
 
