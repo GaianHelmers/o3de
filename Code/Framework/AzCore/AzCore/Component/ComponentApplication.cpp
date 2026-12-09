@@ -189,6 +189,13 @@ namespace AZ
 
     ReflectionManager* ReflectionEnvironment::GetReflectionManager()
     {
+        // The variable Init made is the one a lookup by name would find, without hashing the name and searching the
+        // environment on every call. Without it (before Init, after Reset, or a variable another module made), the lookup
+        // by name.
+        if (s_reflectionEnvironment)
+        {
+            return s_reflectionEnvironment->Get();
+        }
         AZ::EnvironmentVariable<ReflectionEnvironment> environment = AZ::Environment::FindVariable<ReflectionEnvironment>(s_reflectionEnvironmentName);
         return environment ? environment->Get() : nullptr;
     }
@@ -1409,7 +1416,8 @@ namespace AZ
     //=========================================================================
     AZ::SerializeContext* ComponentApplication::GetSerializeContext()
     {
-        return ReflectionEnvironment::GetReflectionManager() ? ReflectionEnvironment::GetReflectionManager()->GetReflectContext<SerializeContext>() : nullptr;
+        ReflectionManager* reflectionManager = ReflectionEnvironment::GetReflectionManager();
+        return reflectionManager ? reflectionManager->GetReflectContext<SerializeContext>() : nullptr;
     }
 
     //=========================================================================
@@ -1417,7 +1425,8 @@ namespace AZ
     //=========================================================================
     AZ::BehaviorContext* ComponentApplication::GetBehaviorContext()
     {
-        return ReflectionEnvironment::GetReflectionManager() ? ReflectionEnvironment::GetReflectionManager()->GetReflectContext<BehaviorContext>() : nullptr;
+        ReflectionManager* reflectionManager = ReflectionEnvironment::GetReflectionManager();
+        return reflectionManager ? reflectionManager->GetReflectContext<BehaviorContext>() : nullptr;
     }
 
     //=========================================================================
@@ -1425,7 +1434,8 @@ namespace AZ
     //=========================================================================
     AZ::JsonRegistrationContext* ComponentApplication::GetJsonRegistrationContext()
     {
-        return ReflectionEnvironment::GetReflectionManager() ? ReflectionEnvironment::GetReflectionManager()->GetReflectContext<JsonRegistrationContext>() : nullptr;
+        ReflectionManager* reflectionManager = ReflectionEnvironment::GetReflectionManager();
+        return reflectionManager ? reflectionManager->GetReflectContext<JsonRegistrationContext>() : nullptr;
     }
 
     /// Returns the path to the engine.
