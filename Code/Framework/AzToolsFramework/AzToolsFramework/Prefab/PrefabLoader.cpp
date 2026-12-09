@@ -453,6 +453,20 @@ namespace AzToolsFramework
                 return InvalidTemplateId;
             }
 
+            // A template already loaded from this file is returned without reading the file again: LoadTemplateFromString
+            // would return that same template and drop what was read. Every nested instance of a prefab asks for its file,
+            // so a level with many instances of a few prefabs read each of those files once per instance. A file in the
+            // progressed set still goes the whole way, so a prefab that nests itself is reported as before.
+            const AZ::IO::Path relativePath = GenerateRelativePath(filePath);
+            if (!progressedFilePathsSet.contains(relativePath))
+            {
+                const TemplateId loadedTemplateId = m_prefabSystemComponentInterface->GetTemplateIdFromFilePath(relativePath);
+                if (loadedTemplateId != InvalidTemplateId)
+                {
+                    return loadedTemplateId;
+                }
+            }
+
             auto readResult = AZ::Utils::ReadFile(GetFullPath(filePath).Native(), AZStd::numeric_limits<size_t>::max());
             if (!readResult.IsSuccess())
             {
