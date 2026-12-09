@@ -20,6 +20,7 @@
 #include <AzToolsFramework/Prefab/Instance/TemplateInstanceMapperInterface.h>
 #include <AzToolsFramework/Prefab/Instance/InstanceEntityMapperInterface.h>
 #include <AzToolsFramework/Prefab/PrefabDomUtils.h>
+#include <AzToolsFramework/Prefab/PrefabLoaderInterface.h>
 #include <AzToolsFramework/Prefab/PrefabPublicInterface.h>
 #include <AzToolsFramework/Prefab/PrefabPublicNotificationBus.h>
 #include <AzToolsFramework/Prefab/PrefabSystemComponentInterface.h>
@@ -186,6 +187,29 @@ namespace AzToolsFramework
 
                 if (instanceCountToUpdateInBatch > 0)
                 {
+                    // While the batch runs, each prefab path's relative path is asked of the Asset Processor once: every
+                    // nested instance built asks for its source prefab's.
+                    struct RelativePathCacheScope
+                    {
+                        explicit RelativePathCacheScope(PrefabLoaderInterface* loader)
+                            : m_loader(loader)
+                        {
+                            if (m_loader)
+                            {
+                                m_loader->BeginRelativePathCache();
+                            }
+                        }
+                        ~RelativePathCacheScope()
+                        {
+                            if (m_loader)
+                            {
+                                m_loader->EndRelativePathCache();
+                            }
+                        }
+                        PrefabLoaderInterface* m_loader = nullptr;
+                    };
+                    const RelativePathCacheScope relativePathCacheScope(AZ::Interface<PrefabLoaderInterface>::Get());
+
                     // Notify Propagation has begun
                     PrefabPublicNotificationBus::Broadcast(&PrefabPublicNotifications::OnPrefabInstancePropagationBegin);
 

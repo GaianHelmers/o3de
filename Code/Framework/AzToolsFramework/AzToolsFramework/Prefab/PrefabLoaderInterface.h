@@ -120,6 +120,11 @@ namespace AzToolsFramework
             //! The path will always use the '/' separator.
             virtual AZ::IO::Path GenerateRelativePath(AZ::IO::PathView path) = 0;
 
+            //! Between these calls (which nest), GenerateRelativePath asks the Asset Processor once per path and keeps its
+            //! answer until the outermost call ends: for a batch of prefab work in which every nested instance asks again.
+            virtual void BeginRelativePathCache() {}
+            virtual void EndRelativePathCache() {}
+
             virtual SaveAllPrefabsPreference GetSaveAllPrefabsPreference() const = 0;
             virtual void SetSaveAllPrefabsPreference(SaveAllPrefabsPreference saveAllPrefabsPreference) = 0;
 
