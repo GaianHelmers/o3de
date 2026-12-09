@@ -20,6 +20,7 @@
 #include <AzToolsFramework/API/EditorAssetSystemAPI.h>
 #include <AzToolsFramework/API/ToolsApplicationAPI.h>
 #include <AzToolsFramework/Prefab/PrefabDomUtils.h>
+#include <AzToolsFramework/Prefab/Instance/InstanceEntityIdMapper.h> // after PrefabDomUtils.h: it uses Instance.h's alias types
 #include <AzToolsFramework/Prefab/PrefabPublicNotificationBus.h>
 #include <AzToolsFramework/Prefab/PrefabSystemComponentInterface.h>
 #include <Prefab/ProceduralPrefabSystemComponentInterface.h>
@@ -681,6 +682,202 @@ namespace AzToolsFramework
             return !nestedTemplateReference->get().IsLoadedWithErrors();
         }
 
+        // ==============================================================================================================
+        // Sanitize of a template's own entities
+        // ==============================================================================================================
+
+        namespace
+        {
+            using InstancesByAlias = AZStd::unordered_map<AZStd::string_view, const PrefabDomValue*>;
+
+            //! Whether an alias path relative to the template names an entity of its nested instances' DOMs: instance aliases
+            //! down the Instances, then an entity alias in the last instance's Entities, or the alias of its container entity.
+            //! firstLevel: the template's own Instances by alias (a level template has thousands).
+            bool NestedEntityExists(const InstancesByAlias& firstLevel, AZStd::string_view relativePath)
+            {
+                const PrefabDomValue* instance = nullptr;
+                size_t segmentStart = 0;
+                while (true)
+                {
+                    const size_t slash = relativePath.find('/', segmentStart);
+                    const AZStd::string_view segment = (slash == AZStd::string_view::npos)
+                        ? relativePath.substr(segmentStart)
+                        : relativePath.substr(segmentStart, slash - segmentStart);
+                    if (slash == AZStd::string_view::npos)
+                    {
+                        if (!instance)
+                        {
+                            return false; // a single segment names no entity of a nested instance
+                        }
+                        const PrefabDomValue name(rapidjson::StringRef(segment.data(), static_cast<rapidjson::SizeType>(segment.size())));
+                        if (auto entities = instance->FindMember(PrefabDomUtils::EntitiesName);
+                            entities != instance->MemberEnd() && entities->value.IsObject() &&
+                            entities->value.FindMember(name) != entities->value.MemberEnd())
+                        {
+                            return true;
+                        }
+                        auto container = instance->FindMember(PrefabDomUtils::ContainerEntityName);
+                        if (container == instance->MemberEnd() || !container->value.IsObject())
+                        {
+                            return false;
+                        }
+                        auto containerAlias = container->value.FindMember(PrefabDomUtils::EntityIdName);
+                        return containerAlias != container->value.MemberEnd() && containerAlias->value.IsString() &&
+                            AZStd::string_view(containerAlias->value.GetString(), containerAlias->value.GetStringLength()) == segment;
+                    }
+                    if (!instance)
+                    {
+                        auto found = firstLevel.find(segment);
+                        if (found == firstLevel.end())
+                        {
+                            return false;
+                        }
+                        instance = found->second;
+                    }
+                    else
+                    {
+                        auto instances = instance->FindMember(PrefabDomUtils::InstancesName);
+                        if (instances == instance->MemberEnd() || !instances->value.IsObject())
+                        {
+                            return false;
+                        }
+                        const PrefabDomValue name(rapidjson::StringRef(segment.data(), static_cast<rapidjson::SizeType>(segment.size())));
+                        auto found = instances->value.FindMember(name);
+                        if (found == instances->value.MemberEnd() || !found->value.IsObject())
+                        {
+                            return false;
+                        }
+                        instance = &found->value;
+                    }
+                    segmentStart = slash + 1;
+                }
+            }
+
+            //! The entity references the template's own entities (its container entity and its Entities) make into its nested
+            //! instances, by the entity id the load of the own instance hashed for each (InstanceEntityIdMapper::MapJsonToId):
+            //! the target's absolute alias path. The own instance does not hold these targets, so the store writes these
+            //! references from their paths. A target that is not in the nested instances' DOMs is left out, so its reference
+            //! is stored empty, as the sanitize of the whole template stores it.
+            void CollectReferencesIntoNestedInstances(
+                const PrefabDomValue& templateDom, const PrefabDomValue& nestedInstances, const Instance& ownInstance,
+                PrefabDomUtils::ReferencesOutsideInstanceMetadata& references)
+            {
+                InstancesByAlias firstLevel;
+                firstLevel.reserve(nestedInstances.MemberCount());
+                for (auto member = nestedInstances.MemberBegin(); member != nestedInstances.MemberEnd(); ++member)
+                {
+                    if (member->value.IsObject())
+                    {
+                        firstLevel.emplace(AZStd::string_view(member->name.GetString(), member->name.GetStringLength()), &member->value);
+                    }
+                }
+
+                const AliasPath ownPath = ownInstance.GetAbsoluteInstanceAliasPath();
+                AZStd::vector<const PrefabDomValue*> pending;
+                for (const char* ownMemberName : { PrefabDomUtils::ContainerEntityName, PrefabDomUtils::EntitiesName })
+                {
+                    if (auto ownMember = templateDom.FindMember(ownMemberName); ownMember != templateDom.MemberEnd())
+                    {
+                        pending.push_back(&ownMember->value);
+                    }
+                }
+                while (!pending.empty())
+                {
+                    const PrefabDomValue& value = *pending.back();
+                    pending.pop_back();
+                    if (value.IsString())
+                    {
+                        const AZStd::string_view text(value.GetString(), value.GetStringLength());
+                        if (text.find('/') == AZStd::string_view::npos)
+                        {
+                            continue; // an own entity's alias, or not a path at all
+                        }
+                        // The path the load hashes for a reference: the own instance's path, the reference appended, normalized.
+                        const EntityAlias reference(text);
+                        AliasPath absolutePath = ownPath;
+                        absolutePath.Append(reference);
+                        absolutePath = absolutePath.LexicallyNormal();
+                        const AliasPath relativePath = absolutePath.LexicallyRelative(ownPath);
+                        if (NestedEntityExists(firstLevel, relativePath.Native()))
+                        {
+                            references.m_absolutePaths.emplace(InstanceEntityIdMapper::GenerateEntityIdForAliasPath(absolutePath), absolutePath);
+                        }
+                    }
+                    else if (value.IsObject())
+                    {
+                        for (auto member = value.MemberBegin(); member != value.MemberEnd(); ++member)
+                        {
+                            pending.push_back(&member->value);
+                        }
+                    }
+                    else if (value.IsArray())
+                    {
+                        for (auto element = value.Begin(); element != value.End(); ++element)
+                        {
+                            pending.push_back(&*element);
+                        }
+                    }
+                }
+            }
+
+            //! Sanitizes a template's own entities (its container entity and its Entities) without building its nested
+            //! instances: they are set aside, the template is built and stored with an empty Instances, and they go back in the
+            //! place the store gives Instances. They keep the DOMs their links wrote: each source template was sanitized when it
+            //! loaded, and a link writes its instance's DOM again whenever its source template or its patches change.
+            bool SanitizeOwnEntities(PrefabDom& templateDom, PrefabDomValue::MemberIterator instancesMember)
+            {
+                // The nested instances stay in the template's allocator: this path keeps the template's DOM.
+                PrefabDomValue nestedInstances;
+                nestedInstances.Swap(instancesMember->value);
+                instancesMember->value.SetObject();
+
+                Instance ownInstance;
+                if (!PrefabDomUtils::LoadInstanceFromPrefabDom(ownInstance, templateDom, PrefabDomUtils::LoadFlags::ReportDeprecatedComponents))
+                {
+                    instancesMember->value.Swap(nestedInstances); // the template as it was
+                    return false;
+                }
+                PrefabDomUtils::ReferencesOutsideInstanceMetadata referencesIntoNestedInstances;
+                CollectReferencesIntoNestedInstances(templateDom, nestedInstances, ownInstance, referencesIntoNestedInstances);
+                PrefabDom ownDom;
+                if (!PrefabDomUtils::StoreInstanceInPrefabDom(ownInstance, ownDom, referencesIntoNestedInstances))
+                {
+                    instancesMember->value.Swap(nestedInstances); // the template as it was
+                    return false;
+                }
+
+                // The template's root again, in the store's member order (Source, ContainerEntity, Entities, Instances,
+                // LinkId): the stored members copied into the template's allocator, the nested instances in the place of
+                // the empty Instances.
+                PrefabDom::AllocatorType& allocator = templateDom.GetAllocator();
+                PrefabDomValue sanitizedRoot(rapidjson::kObjectType);
+                bool nestedInstancesPlaced = false;
+                for (auto member = ownDom.MemberBegin(); member != ownDom.MemberEnd(); ++member)
+                {
+                    PrefabDomValue name(member->name, allocator, true);
+                    if (!nestedInstancesPlaced && member->name == PrefabDomUtils::InstancesName)
+                    {
+                        sanitizedRoot.AddMember(name, nestedInstances, allocator);
+                        nestedInstancesPlaced = true;
+                    }
+                    else
+                    {
+                        PrefabDomValue value(member->value, allocator, true);
+                        sanitizedRoot.AddMember(name, value, allocator);
+                    }
+                }
+                if (!nestedInstancesPlaced)
+                {
+                    sanitizedRoot.AddMember(rapidjson::StringRef(PrefabDomUtils::InstancesName), nestedInstances, allocator);
+                }
+                static_cast<PrefabDomValue&>(templateDom).Swap(sanitizedRoot);
+
+                // Remove 'LinkId' from the top level template DOM as only nested template DOMs should have 'LinkId' in them.
+                templateDom.RemoveMember(PrefabDomUtils::LinkIdName);
+                return true;
+            }
+        } // namespace
+
         bool PrefabLoader::SanitizeLoadedTemplate(PrefabDomReference loadedTemplateDom)
         {
             // Prefabs are stored to disk with default values stripped. However, while in memory, we need those default values to be
@@ -698,6 +895,19 @@ namespace AzToolsFramework
 
             // first, check and fix prefabs which could be previously stored with invalid entities' parents (GHI #11500)
             PrefabDomUtils::SubstituteInvalidParentsInEntities(loadedTemplateDomRef);
+
+            // A template with nested instances sanitizes its own entities only. Its nested instances keep the DOMs their links
+            // wrote (each source template sanitized when it loaded, with the link's patches applied), and the references its
+            // own entities make into them are kept.
+            if (loadedTemplateDomRef.IsObject())
+            {
+                PrefabDomValue::MemberIterator instancesMember = loadedTemplateDomRef.FindMember(PrefabDomUtils::InstancesName);
+                if (instancesMember != loadedTemplateDomRef.MemberEnd() && instancesMember->value.IsObject() &&
+                    instancesMember->value.MemberCount() > 0)
+                {
+                    return SanitizeOwnEntities(loadedTemplateDomRef, instancesMember);
+                }
+            }
 
             // second, decode the template DOM into actual Instance data.  This will actually create real
             // C++ classes for the instances in the template DOM and fill their member properties with the

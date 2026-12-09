@@ -13,6 +13,7 @@
 #include <AzToolsFramework/Prefab/Instance/Instance.h>
 #include <AzToolsFramework/Prefab/Instance/InstanceEntityIdMapper.h>
 #include <AzToolsFramework/Prefab/Instance/InstanceEntityMapper.h>
+#include <AzToolsFramework/Prefab/PrefabDomUtils.h>
 #include <AzToolsFramework/Prefab/Spawnable/EntityIdPathMapperInterface.h>
 
 namespace AzToolsFramework
@@ -88,7 +89,17 @@ namespace AzToolsFramework
             {
                 if (m_isEntityReference)
                 {
-                    mappedValue = ResolveReferenceId(inputValue);
+                    // A target in a nested instance the stored instance does not hold is written from the path its load
+                    // hashed (ReferencesOutsideInstanceMetadata); any other reference is resolved through its owning instance.
+                    const AliasPath* outsidePath = nullptr;
+                    if (const auto* outside = context.GetMetadata().Find<PrefabDomUtils::ReferencesOutsideInstanceMetadata>())
+                    {
+                        if (auto found = outside->m_absolutePaths.find(inputValue); found != outside->m_absolutePaths.end())
+                        {
+                            outsidePath = &found->second;
+                        }
+                    }
+                    mappedValue = outsidePath ? outsidePath->LexicallyRelative(m_instanceAbsolutePath).String() : ResolveReferenceId(inputValue);
                 }
                 else
                 {

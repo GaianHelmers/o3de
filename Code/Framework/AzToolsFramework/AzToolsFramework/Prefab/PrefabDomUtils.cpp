@@ -58,7 +58,8 @@ namespace AzToolsFramework
                     const Instance& instance,
                     PrefabDom& prefabDom,
                     AZStd::vector<AZ::Data::Asset<AZ::Data::AssetData>>* referencedAssets,
-                    StoreFlags flags)
+                    StoreFlags flags,
+                    const ReferencesOutsideInstanceMetadata* referencesOutsideInstance = nullptr)
                 {
                     InstanceEntityIdMapper entityIdMapper;
                     entityIdMapper.SetStoringInstance(instance);
@@ -71,6 +72,10 @@ namespace AzToolsFramework
                     if (referencedAssets)
                     {
                         settings.m_metadata.Add(AZ::Data::SerializedAssetTracker{});
+                    }
+                    if (referencesOutsideInstance)
+                    {
+                        settings.m_metadata.Add(ReferencesOutsideInstanceMetadata(*referencesOutsideInstance));
                     }
 
                     if ((flags & StoreFlags::StripDefaultValues) != StoreFlags::StripDefaultValues)
@@ -282,6 +287,15 @@ namespace AzToolsFramework
                 StoreFlags flags)
             {
                 return Internal::StoreInstanceInPrefabDom(instance, prefabDom, &referencedAssets, flags);
+            }
+
+            bool StoreInstanceInPrefabDom(
+                const Instance& instance,
+                PrefabDom& prefabDom,
+                const ReferencesOutsideInstanceMetadata& referencesOutsideInstance,
+                StoreFlags flags)
+            {
+                return Internal::StoreInstanceInPrefabDom(instance, prefabDom, nullptr, flags, &referencesOutsideInstance);
             }
 
             bool StoreEntityInPrefabDomFormat(const AZ::Entity& entity, Instance& owningInstance, PrefabDom& prefabDom, StoreFlags flags)

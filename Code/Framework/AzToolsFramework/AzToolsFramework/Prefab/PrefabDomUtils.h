@@ -102,6 +102,23 @@ namespace AzToolsFramework
                 AZStd::vector<AZ::Data::Asset<AZ::Data::AssetData>>& referencedAssets,
                 StoreFlags flags = StoreFlags::None);
 
+            struct ReferencesOutsideInstanceMetadata;
+
+            /**
+             * Stores a valid Prefab Instance within a Prefab Dom, writing the entity references whose targets lie in nested
+             * instances the stored instance does not hold from their paths (see ReferencesOutsideInstanceMetadata).
+             * @param instance The instance to store.
+             * @param prefabDom The prefabDom that will be used to store the Instance data.
+             * @param referencesOutsideInstance The absolute alias path of each such target, by the entity id its load hashed.
+             * @param flags Controls behavior such as whether to store default values.
+             * @return bool on whether the operation succeeded.
+             */
+            AZTF_API bool StoreInstanceInPrefabDom(
+                const Instance& instance,
+                PrefabDom& prefabDom,
+                const ReferencesOutsideInstanceMetadata& referencesOutsideInstance,
+                StoreFlags flags = StoreFlags::None);
+
             /**
             * Stores a valid entity in Prefab Dom format.
             * @param entity The entity to store
@@ -248,6 +265,18 @@ namespace AzToolsFramework
             {
                 AZ_RTTI(InstanceDomMetadata, "{4B509C7B-91B6-4C5E-9696-F7E2C67B6E1B}");
                 virtual ~InstanceDomMetadata() {}
+            };
+
+            //! For the store of an instance whose entities refer to entities it does not hold (the sanitize of a template's own
+            //! entities, which leaves its nested instances out): the absolute alias path of each such target, by the entity id
+            //! its load hashed from that path. In JsonSerializerSettings.m_metadata, it lets InstanceEntityIdMapper write those
+            //! references again instead of empty ones.
+            struct ReferencesOutsideInstanceMetadata
+            {
+                AZ_RTTI(ReferencesOutsideInstanceMetadata, "{6D4CA801-EDF1-4EAE-8446-74AA815F0C79}");
+                virtual ~ReferencesOutsideInstanceMetadata() = default;
+
+                AZStd::unordered_map<AZ::EntityId, AliasPath> m_absolutePaths;
             };
         } // namespace PrefabDomUtils
     } // namespace Prefab
