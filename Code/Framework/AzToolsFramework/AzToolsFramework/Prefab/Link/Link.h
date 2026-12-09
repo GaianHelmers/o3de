@@ -146,6 +146,11 @@ namespace AzToolsFramework
 
             bool UpdateTarget();
 
+            //! Updates the linked instance's DOM that the caller already holds (the instance's member in the target
+            //! template's Instances), without looking it up by name as UpdateTarget() does.
+            //! @param linkedInstanceDom The DOM value of the linked instance within the target template DOM.
+            bool UpdateTarget(PrefabDomValue& linkedInstanceDom);
+
             /**
              * Get the DOM of the instance that the link points to.
              * 

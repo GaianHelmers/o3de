@@ -30,6 +30,31 @@ namespace AzToolsFramework
 {
     namespace Prefab
     {
+        namespace
+        {
+            //! The DOM the iterator points at when it is one of the template's own Instances members (as at a prefab load,
+            //! which iterates them), else null. Addresses are compared as integers: a reload iterates the DOM read from the
+            //! file, whose members lie in another document.
+            PrefabDomValue* FindIteratedInstanceMember(PrefabDom& templateDom, PrefabDomValue::MemberIterator& instanceIterator)
+            {
+                PrefabDomValueReference instances = PrefabDomUtils::FindPrefabDomValue(templateDom, PrefabDomUtils::InstancesName);
+                if (!instances.has_value() || !instances->get().IsObject() || instances->get().MemberCount() == 0)
+                {
+                    return nullptr;
+                }
+                PrefabDomValue& members = instances->get();
+                const auto* firstMember = &*members.MemberBegin();
+                const uintptr_t first = reinterpret_cast<uintptr_t>(firstMember);
+                const uintptr_t last = reinterpret_cast<uintptr_t>(firstMember + members.MemberCount());
+                const uintptr_t member = reinterpret_cast<uintptr_t>(&*instanceIterator);
+                if (first <= member && member < last)
+                {
+                    return &instanceIterator->value;
+                }
+                return nullptr;
+            }
+        } // namespace
+
         void PrefabSystemComponent::Init()
         {
         }
@@ -1103,8 +1128,15 @@ namespace AzToolsFramework
 
             link.SetLinkDom(instance);
             PrefabDom& targetTemplatePrefabDom = FindTemplateDom(targetTemplateId);
-            PrefabDomPath instancePath = link.GetInstancePath();
-            PrefabDomValue* instanceValue = instancePath.Get(targetTemplatePrefabDom);
+            // At a prefab load the iterator is the instance's own member in the target template's Instances: that member is
+            // the linked instance, without a search of the Instances by name (linear, and done twice per instance).
+            PrefabDomValue* knownInstanceValue = FindIteratedInstanceMember(targetTemplatePrefabDom, instanceIterator);
+            PrefabDomValue* instanceValue = knownInstanceValue;
+            if (!instanceValue)
+            {
+                PrefabDomPath instancePath = link.GetInstancePath();
+                instanceValue = instancePath.Get(targetTemplatePrefabDom);
+            }
             if (!instanceValue)
             {
                 PrefabDomValueReference templateInstancesReference =
@@ -1117,7 +1149,7 @@ namespace AzToolsFramework
                     instanceObject.Move(), targetTemplatePrefabDom.GetAllocator());
             }
             //initialize link
-            if (!link.UpdateTarget())
+            if (!(knownInstanceValue ? link.UpdateTarget(*knownInstanceValue) : link.UpdateTarget()))
             {
                 AZ_Error("Prefab", false,
                     "PrefabSystemComponent::ConnectTemplates - "

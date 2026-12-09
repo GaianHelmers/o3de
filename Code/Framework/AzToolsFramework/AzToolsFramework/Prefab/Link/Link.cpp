@@ -176,7 +176,11 @@ namespace AzToolsFramework
 
         bool Link::UpdateTarget()
         {
-            PrefabDomValue& linkedInstanceDom = GetLinkedInstanceDom();
+            return UpdateTarget(GetLinkedInstanceDom());
+        }
+
+        bool Link::UpdateTarget(PrefabDomValue& linkedInstanceDom)
+        {
             PrefabDom& targetTemplatePrefabDom = m_prefabSystemComponentInterface->FindTemplateDom(m_targetTemplateId);
             PrefabDom& sourceTemplatePrefabDom = m_prefabSystemComponentInterface->FindTemplateDom(m_sourceTemplateId);
 
