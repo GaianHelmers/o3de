@@ -59,42 +59,6 @@ namespace AzToolsFramework
                 return componentClassData && (AppearsInGameComponentMenu(*componentClassData) || AppearsInLayerComponentMenu(*componentClassData) || AppearsInLevelComponentMenu(*componentClassData));
             }
 
-            // Check if existing components provide all services required by component
-            bool AreComponentRequiredServicesMet(const AZ::Component* component, const AZ::Entity::ComponentArrayType& existingComponents)
-            {
-                auto componentDescriptor = GetComponentDescriptor(component);
-                if (!componentDescriptor)
-                {
-                    AZ_Error("Editor", false, "failed to get ComponentDescriptor for component %s.", component->RTTI_GetTypeName());
-                    return false;
-                }
-
-                AZ::ComponentDescriptor::DependencyArrayType requiredServices;
-                componentDescriptor->GetRequiredServices(requiredServices, component);
-
-                // Check it's required dependencies are already met
-                for (auto& requiredService : requiredServices)
-                {
-                    bool serviceMet = false;
-                    for (auto existingComponent : existingComponents)
-                    {
-                        if (DoesComponentProvideService(existingComponent, requiredService))
-                        {
-                            serviceMet = true;
-                            break;
-                        }
-                    }
-
-                    // Once any service isn't met, we're done
-                    if (!serviceMet)
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-
             // Check if existing components are incompatible with services provided by component
             bool AreExistingComponentsIncompatibleWithComponent(const AZ::Component* component, const AZ::Entity::ComponentArrayType& existingComponents)
             {
@@ -151,28 +115,110 @@ namespace AzToolsFramework
                 return !warnings.empty();
             }
 
-            bool AddAnyValidComponentsToList(AZ::Entity::ComponentArrayType& validComponents, AZ::Entity::ComponentArrayType& componentsToAdd, AZ::Entity::ComponentArrayType* componentsAdded = nullptr)
+            // A component and the services its descriptor reports for it: asked once per component, where a check of
+            // every component against every other would ask again for each pair.
+            struct ComponentServices
+            {
+                AZ::Component* m_component = nullptr;
+                bool m_hasDescriptor = false;
+                AZ::ComponentDescriptor::DependencyArrayType m_provided;
+                AZ::ComponentDescriptor::DependencyArrayType m_required;
+                AZ::ComponentDescriptor::DependencyArrayType m_incompatible;
+            };
+            using ComponentServicesList = AZStd::vector<ComponentServices>;
+
+            ComponentServicesList GetComponentServices(const AZ::Entity::ComponentArrayType& components)
+            {
+                ComponentServicesList componentServices;
+                componentServices.reserve(components.size());
+                for (AZ::Component* component : components)
+                {
+                    ComponentServices& services = componentServices.emplace_back();
+                    services.m_component = component;
+
+                    const AZ::ComponentDescriptor* componentDescriptor = GetComponentDescriptor(component);
+                    if (!componentDescriptor)
+                    {
+                        AZ_Error("Editor", false, "failed to get ComponentDescriptor for component %s.", component->RTTI_GetTypeName());
+                        continue;
+                    }
+                    services.m_hasDescriptor = true;
+                    componentDescriptor->GetProvidedServices(services.m_provided, component);
+                    componentDescriptor->GetRequiredServices(services.m_required, component);
+                    componentDescriptor->GetIncompatibleServices(services.m_incompatible, component);
+                }
+                return componentServices;
+            }
+
+            bool HasService(const AZ::ComponentDescriptor::DependencyArrayType& services, AZ::ComponentServiceType service)
+            {
+                return AZStd::find(services.begin(), services.end(), service) != services.end();
+            }
+
+            bool IsServiceProvided(const ComponentServicesList& components, AZ::ComponentServiceType service)
+            {
+                for (const ComponentServices& existingComponent : components)
+                {
+                    if (HasService(existingComponent.m_provided, service))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Whether a component can join the valid ones
+            bool IsComponentValidWith(const ComponentServices& component, const ComponentServicesList& validComponents)
+            {
+                if (!component.m_hasDescriptor)
+                {
+                    return false;
+                }
+
+                // Every required service is provided by a valid component
+                for (const AZ::ComponentServiceType requiredService : component.m_required)
+                {
+                    if (!IsServiceProvided(validComponents, requiredService))
+                    {
+                        return false;
+                    }
+                }
+
+                // No valid component provides a service the component is incompatible with
+                for (const AZ::ComponentServiceType incompatibleService : component.m_incompatible)
+                {
+                    if (IsServiceProvided(validComponents, incompatibleService))
+                    {
+                        return false;
+                    }
+                }
+
+                // No valid component is incompatible with a service the component provides
+                AZ::ComponentDescriptor::DependencyArrayType providedServices = component.m_provided;
+                for (auto providedService = providedServices.begin(); providedService != providedServices.end(); ++providedService)
+                {
+                    AZ::EntityUtils::RemoveDuplicateServicesOfAndAfterIterator(
+                        providedService, providedServices, component.m_component ? component.m_component->GetEntity() : nullptr);
+                    for (const ComponentServices& validComponent : validComponents)
+                    {
+                        if (HasService(validComponent.m_incompatible, *providedService))
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                return true;
+            }
+
+            bool AddAnyValidComponentsToList(
+                ComponentServicesList& validComponents, ComponentServicesList& componentsToAdd, AZ::Entity::ComponentArrayType* componentsAdded = nullptr)
             {
                 bool addedAnyComponentsToList = false;
 
                 for (auto componentToAddIterator = componentsToAdd.begin(); componentToAddIterator != componentsToAdd.end();)
                 {
-                    // Skip components that don't have requirements met
-                    if (!AreComponentRequiredServicesMet(*componentToAddIterator, validComponents))
-                    {
-                        ++componentToAddIterator;
-                        continue;
-                    }
-
-                    // Skip components that are incompatible with valid ones
-                    if (IsComponentIncompatibleWithExistingComponents(*componentToAddIterator, validComponents))
-                    {
-                        ++componentToAddIterator;
-                        continue;
-                    }
-
-                    // Skip components that provide services incompatible with valid ones
-                    if (AreExistingComponentsIncompatibleWithComponent(*componentToAddIterator, validComponents))
+                    if (!IsComponentValidWith(*componentToAddIterator, validComponents))
                     {
                         ++componentToAddIterator;
                         continue;
@@ -180,11 +226,11 @@ namespace AzToolsFramework
 
                     // Component is now valid, push onto the list and remove from add list
                     addedAnyComponentsToList = true;
-                    validComponents.push_back(*componentToAddIterator);
                     if (componentsAdded)
                     {
-                        componentsAdded->push_back(*componentToAddIterator);
+                        componentsAdded->push_back(componentToAddIterator->m_component);
                     }
+                    validComponents.push_back(AZStd::move(*componentToAddIterator));
                     componentToAddIterator = componentsToAdd.erase(componentToAddIterator);
                 }
 
@@ -917,16 +963,23 @@ namespace AzToolsFramework
             // Otherwise we would have already gone through ScrubEntity and asserted/failed. So skip this if we know we were valid on entry.
             if (!entityWasActive)
             {
-                AZ::Entity::ComponentArrayType validComponents;
-                AZ::Entity::ComponentArrayType invalidComponents = entity->GetComponents();
+                ComponentServicesList validComponents;
+                ComponentServicesList componentsToValidate = GetComponentServices(entity->GetComponents());
 
                 // Keep looping to add any component that has it's dependencies met
                 // This will keep checking invalid components against more and more valid components
                 // Until we cannot add any further components, which terminates the loop
-                while (AddAnyValidComponentsToList(validComponents, invalidComponents))
+                while (AddAnyValidComponentsToList(validComponents, componentsToValidate))
                 {
                     // this is an intentional empty loop, as we keep going until there are no more valid components and the above
                     // function returns false.
+                }
+
+                AZ::Entity::ComponentArrayType invalidComponents;
+                invalidComponents.reserve(componentsToValidate.size());
+                for (const ComponentServices& invalidComponent : componentsToValidate)
+                {
+                    invalidComponents.push_back(invalidComponent.m_component);
                 }
 
                 // Move currently invalid components from the entity to the pending queue
@@ -1046,8 +1099,13 @@ namespace AzToolsFramework
             pendingCompositionHandler->GetPendingComponents(pendingComponents);
 
             AZ::Entity::ComponentArrayType addedPendingComponents;
-            AZ::Entity::ComponentArrayType currentComponents = entity->GetComponents();
-            while (AddAnyValidComponentsToList(currentComponents, pendingComponents, &addedPendingComponents)); // <- Intentional semicolon
+            // Nothing pending (every entity of a level that loads cleanly): nothing to ask the descriptors.
+            if (!pendingComponents.empty())
+            {
+                ComponentServicesList currentComponents = GetComponentServices(entity->GetComponents());
+                ComponentServicesList pendingComponentServices = GetComponentServices(pendingComponents);
+                while (AddAnyValidComponentsToList(currentComponents, pendingComponentServices, &addedPendingComponents)); // <- Intentional semicolon
+            }
 
             if (!addedPendingComponents.empty())
             {
