@@ -257,8 +257,8 @@ namespace AzToolsFramework
         bool IsExpanded(const AZ::EntityId& entityId) const;
         AZStd::unordered_map<AZ::EntityId, bool> m_entityExpansionState;
 
-        void RestoreDescendantExpansion(const AZ::EntityId& entityId);
-        void RestoreDescendantSelection(const AZ::EntityId& entityId);
+        //! Queues the selection and the expansion of the entity and of those under it that are selected or expanded.
+        void RestoreDescendantStates(const AZ::EntityId& entityId);
 
         bool IsFiltered(const AZ::EntityId& entityId) const;
         AZStd::unordered_map<AZ::EntityId, bool> m_entityFilteredState;

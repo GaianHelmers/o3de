@@ -1203,8 +1203,7 @@ namespace AzToolsFramework
         }
 
         //restore selection and expansion state for previously registered entity ids (for the view/model only)
-        RestoreDescendantSelection(childId);
-        RestoreDescendantExpansion(childId);
+        RestoreDescendantStates(childId);
 
         //must refresh partial lock/visibility of parents
         m_isFilterDirty = true;
@@ -1532,36 +1531,32 @@ namespace AzToolsFramework
         return expandedItr != m_entityExpansionState.end() && expandedItr->second;
     }
 
-    void EntityOutlinerListModel::RestoreDescendantExpansion(const AZ::EntityId& entityId)
+    void EntityOutlinerListModel::RestoreDescendantStates(const AZ::EntityId& entityId)
     {
-        //re-expand/collapse entities in the model that may have been previously removed or rearranged, resulting in new model indices
-        if (entityId.IsValid())
+        // Re-select and re-expand entities that were removed or rearranged, resulting in new model indices. The rows of
+        // an added entity and of those under it are new to the view: none is selected or expanded there. So only a
+        // selected or an expanded entity has a state to restore, and the others need no update of their own.
+        if (!entityId.IsValid())
         {
-            QueueEntityToExpand(entityId, IsExpanded(entityId));
-
-            EntityIdList children;
-            EditorEntityInfoRequestBus::EventResult(children, entityId, &EditorEntityInfoRequestBus::Events::GetChildren);
-            for (auto childId : children)
-            {
-                RestoreDescendantExpansion(childId);
-            }
+            return;
         }
-    }
 
-    void EntityOutlinerListModel::RestoreDescendantSelection(const AZ::EntityId& entityId)
-    {
-        //re-select entities in the model that may have been previously removed or rearranged, resulting in new model indices
-        if (entityId.IsValid())
+        if (IsSelected(entityId))
         {
             m_entitySelectQueue.insert(entityId);
             QueueEntityUpdate(entityId);
+        }
 
-            EntityIdList children;
-            EditorEntityInfoRequestBus::EventResult(children, entityId, &EditorEntityInfoRequestBus::Events::GetChildren);
-            for (auto childId : children)
-            {
-                RestoreDescendantSelection(childId);
-            }
+        if (IsExpanded(entityId))
+        {
+            QueueEntityToExpand(entityId, true);
+        }
+
+        EntityIdList children;
+        EditorEntityInfoRequestBus::EventResult(children, entityId, &EditorEntityInfoRequestBus::Events::GetChildren);
+        for (const AZ::EntityId& childId : children)
+        {
+            RestoreDescendantStates(childId);
         }
     }
 
