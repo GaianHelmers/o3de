@@ -58,9 +58,14 @@ namespace AZ
                 0xb3667a2eu, 0xc4614ab8u, 0x5d681b02u, 0x2a6f2b94u, 0xb40bbe37u, 0xc30c8ea1u, 0x5a05df1bu, 0x2d02ef8du
             };
         }
+
+        //! The table as one constant. GetCrcTable() returns it by value: called at run time for every byte of every
+        //! Crc32, it would build the whole table again each time.
+        inline constexpr AZStd::array<unsigned int, 256> CrcTable = GetCrcTable();
+
         constexpr unsigned int ComputeCrc32Octet(unsigned int currentCrc, uint8_t dataOctet)
         {
-            return GetCrcTable()[(static_cast<int>(currentCrc) ^ dataOctet) & 0xff] ^ (currentCrc >> 8);
+            return CrcTable[(static_cast<int>(currentCrc) ^ dataOctet) & 0xff] ^ (currentCrc >> 8);
         }
 
         template<typename CharType>
