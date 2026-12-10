@@ -399,11 +399,16 @@ set(FILES
     ShaderResourceGroups/ViewSrgAll.azsli
     Shaders/AuxGeom/AuxGeomObject.azsl
     Shaders/AuxGeom/AuxGeomObject.shader
+    Shaders/AuxGeom/AuxGeomObjectInstanced.azsl
+    Shaders/AuxGeom/AuxGeomObjectInstanced.shader
     Shaders/AuxGeom/AuxGeomObjectLit.azsl
     Shaders/AuxGeom/AuxGeomObjectLit.shader
+    Shaders/AuxGeom/AuxGeomObjectLitInstanced.azsl
+    Shaders/AuxGeom/AuxGeomObjectLitInstanced.shader
     Shaders/AuxGeom/AuxGeomWorld.azsl
     Shaders/AuxGeom/AuxGeomWorld.shader
     Shaders/AuxGeom/ObjectSrg.azsli
+    Shaders/AuxGeom/ObjectSrgInstanced.azsli
     Shaders/AuxGeom/ObjectSrgLit.azsli
     Shaders/BRDFTexture/BRDFTextureCS.azsl
     Shaders/BRDFTexture/BRDFTextureCS.shader

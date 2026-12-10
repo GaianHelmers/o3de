@@ -9,8 +9,10 @@
 #include "FixedShapeProcessor.h"
 #include "AuxGeomDrawProcessorShared.h"
 
+#include <AzCore/Console/IConsole.h>
 #include <AzCore/std/algorithm.h>
 #include <AzCore/std/containers/array.h>
+#include <AzCore/std/sort.h>
 
 #include <Atom/RHI/Factory.h>
 #include <Atom/RHI/DrawPacketBuilder.h>
@@ -19,11 +21,24 @@
 #include <Atom/RPI.Reflect/Shader/ShaderOptionGroup.h>
 #include <Atom/RPI.Reflect/Shader/ShaderAsset.h>
 
+#include <Atom/RPI.Public/Buffer/Buffer.h>
+#include <Atom/RPI.Public/Buffer/BufferSystemInterface.h>
 #include <Atom/RPI.Public/RPIUtils.h>
 #include <Atom/RPI.Public/Scene.h>
 #include <Atom/RPI.Public/Shader/Shader.h>
 #include <Atom/RPI.Public/Shader/ShaderVariant.h>
 #include <Atom/RPI.Public/View.h>
+
+AZ_CVAR(
+    bool,
+    r_auxGeomInstancedShapes,
+    false,
+    nullptr,
+    AZ::ConsoleFunctorFlags::Null,
+    "If set, AuxGeom draws its fixed shapes and boxes as instances: per view, one draw for each geometry and render "
+    "state, the instances' transforms and colors in one buffer. Off: a draw packet and a compiled shader resource group "
+    "for every shape of every frame (an Editor viewport with tens of thousands of collider shapes spends its frame "
+    "there). Translucent shapes are sorted far to near within their draw, not against the shapes of other draws.");
 
 namespace AZ
 {
@@ -33,6 +48,29 @@ namespace AZ
         {
             static constexpr u8 PositionStreamIndex = 0;
             static constexpr u8 NormalStreamIndex = 1;
+
+            // ----- The state key of an instanced object: what decides the draw it joins -------------------------------
+            //   bits 0-1 draw style, 2 blend mode, 3 depth read, 4 depth write, 5-6 face cull, 7-10 geometry (a shape
+            //   type; ShapeType_Count: the box), 11-22 view-projection override index + 1, 23-26 level of detail.
+            static constexpr uint32_t KeyDrawStyleMask = 0x3;
+            static constexpr uint32_t KeyBlendShift = 2;
+            static constexpr uint32_t KeyDepthReadShift = 3;
+            static constexpr uint32_t KeyDepthWriteShift = 4;
+            static constexpr uint32_t KeyFaceCullShift = 5;
+            static constexpr uint32_t KeyGeometryShift = 7;
+            static constexpr uint32_t KeyOverrideShift = 11;
+            static constexpr uint32_t KeyOverrideMask = 0xFFF;
+            static constexpr uint32_t KeyLodShift = 23;
+
+            AuxGeomShapeType ShapeTypeOf(const ShapeBufferEntry& shape)
+            {
+                return shape.m_shapeType;
+            }
+
+            AuxGeomShapeType ShapeTypeOf(const BoxBufferEntry&)
+            {
+                return ShapeType_Count; // the box
+            }
 
             static const char* const ShapePerspectiveTypeViewProjection = "ViewProjectionMode::ViewProjection";
             static const char* const ShapePerspectiveTypeManualOverride = "ViewProjectionMode::ManualOverride";
@@ -86,6 +124,9 @@ namespace AZ
             m_scene = scene;
 
             LoadShaders();
+            // The instanced shaders too, here on the main thread: a shader cannot be loaded from the render job that
+            // processes the objects (the load waits on work the main thread does, which is waiting for that job).
+            LoadInstancedShaders();
 
             return true;
         }
@@ -102,6 +143,9 @@ namespace AZ
 
             m_litShader = nullptr;
             m_unlitShader = nullptr;
+            m_litInstancedShader = nullptr;
+            m_unlitInstancedShader = nullptr;
+            m_instanceBuffer = nullptr;
             m_scene = nullptr;
 
             for (RPI::Ptr<RPI::PipelineStateForDraw>* pipelineState : m_createdPipelineStates)
@@ -130,11 +174,274 @@ namespace AZ
         {
             m_processSrgs.clear();
             m_drawPackets.clear();
+            m_batchInstanceData.clear();
         }
+
+        // ==============================================================================================================
+        // Instanced drawing (r_auxGeomInstancedShapes)
+        // ==============================================================================================================
+
+        bool FixedShapeProcessor::LoadInstancedShaders()
+        {
+            if (!m_instancedShadersTried)
+            {
+                m_instancedShadersTried = true;
+                m_unlitInstancedShader = RPI::LoadCriticalShader("Shaders/auxgeom/auxgeomobjectinstanced.azshader");
+                m_litInstancedShader = RPI::LoadCriticalShader("Shaders/auxgeom/auxgeomobjectlitinstanced.azshader");
+                if (m_unlitInstancedShader && m_litInstancedShader)
+                {
+                    FillShaderData(m_unlitInstancedShader, m_perObjectInstancedShaderData[ShapeLightingStyle_ConstantColor]);
+                    FillShaderData(m_litInstancedShader, m_perObjectInstancedShaderData[ShapeLightingStyle_Directional]);
+                    InitPipelineStates(/*instanced=*/true);
+                }
+                else
+                {
+                    AZ_Warning("AuxGeom", false, "The instanced AuxGeom shaders did not load: shapes are drawn one by one.");
+                    m_unlitInstancedShader = nullptr;
+                    m_litInstancedShader = nullptr;
+                }
+            }
+            return m_unlitInstancedShader != nullptr;
+        }
+
+        template<typename EntryType>
+        void FixedShapeProcessor::AppendInstancedObjects(const AZStd::vector<EntryType>& entries, int drawStyle, AuxGeomBlendMode blendMode)
+        {
+            for (const EntryType& entry : entries)
+            {
+                // The same matrices the one-by-one path gives each object's shader resource group.
+                InstanceData data;
+                const AZ::Matrix3x4 drawMatrix =
+                    AZ::Matrix3x4::CreateFromMatrix3x3AndTranslation(entry.m_rotationMatrix, entry.m_position) *
+                    AZ::Matrix3x4::CreateScale(entry.m_scale);
+                drawMatrix.StoreToRowMajorFloat12(data.m_modelToWorld);
+                Matrix3x3 normalMatrix = entry.m_rotationMatrix;
+                if (drawStyle == DrawStyle_Shaded)
+                {
+                    normalMatrix.MultiplyByScale(entry.m_scale.GetReciprocal());
+                }
+                for (int row = 0; row < 3; ++row)
+                {
+                    normalMatrix.GetRow(row).StoreToFloat3(&data.m_normalMatrix[row * 4]);
+                    data.m_normalMatrix[row * 4 + 3] = 0.0f;
+                }
+                entry.m_color.StoreToFloat4(data.m_color);
+                data.m_pointSize[0] = (drawStyle == DrawStyle_Point) ? entry.m_pointSize : 0.0f;
+                data.m_pointSize[1] = data.m_pointSize[2] = data.m_pointSize[3] = 0.0f;
+
+                AZ_Assert(entry.m_viewProjOverrideIndex < static_cast<int32_t>(KeyOverrideMask), "Too many view-projection overrides.");
+                InstancedObject object;
+                object.m_position = entry.m_position;
+                object.m_scale = entry.m_scale;
+                object.m_stateKey = static_cast<uint32_t>(drawStyle) | (static_cast<uint32_t>(blendMode) << KeyBlendShift) |
+                    (static_cast<uint32_t>(entry.m_depthRead) << KeyDepthReadShift) |
+                    (static_cast<uint32_t>(entry.m_depthWrite) << KeyDepthWriteShift) |
+                    (static_cast<uint32_t>(entry.m_faceCullMode) << KeyFaceCullShift) |
+                    (static_cast<uint32_t>(ShapeTypeOf(entry)) << KeyGeometryShift) |
+                    ((static_cast<uint32_t>(entry.m_viewProjOverrideIndex + 1) & KeyOverrideMask) << KeyOverrideShift);
+
+                m_objectInstanceData.push_back(data);
+                m_instancedObjects.push_back(object);
+            }
+        }
+
+        bool FixedShapeProcessor::UploadInstanceData(size_t firstNewInstance)
+        {
+            const uint64_t byteCount = m_batchInstanceData.size() * sizeof(InstanceData);
+            if (!m_instanceBuffer || m_instanceBuffer->GetBufferSize() < byteCount)
+            {
+                // A larger buffer, with everything the frame has so far: draws made earlier keep the old one.
+                RPI::CommonBufferDescriptor descriptor;
+                descriptor.m_poolType = RPI::CommonBufferPoolType::ReadOnly;
+                descriptor.m_bufferName = "AuxGeomFixedShapeInstances";
+                descriptor.m_elementSize = sizeof(InstanceData);
+                descriptor.m_byteCount = AZStd::max<uint64_t>(byteCount + byteCount / 2, 1024 * sizeof(InstanceData));
+                m_instanceBuffer = RPI::BufferSystemInterface::Get()->CreateBufferFromCommonPool(descriptor);
+                firstNewInstance = 0;
+            }
+            return m_instanceBuffer && m_instanceBuffer->UpdateData(
+                &m_batchInstanceData[firstNewInstance], (m_batchInstanceData.size() - firstNewInstance) * sizeof(InstanceData),
+                firstNewInstance * sizeof(InstanceData));
+        }
+
+        void FixedShapeProcessor::ProcessObjectsInstanced(const AuxGeomBufferData* bufferData, const RPI::FeatureProcessor::RenderPacket& fpPacket)
+        {
+            AZ_PROFILE_SCOPE(AzRender, "FixedShapeProcessor: ProcessObjectsInstanced");
+
+            // 1. Every object of this buffer: its instance data, and the state that decides its draw.
+            m_instancedObjects.clear();
+            m_objectInstanceData.clear();
+            for (int drawStyle = 0; drawStyle < DrawStyle_Count; ++drawStyle)
+            {
+                // Skipped when the scene has no output for this draw list (as the one-by-one path does).
+                if (!m_scene->HasOutputForPipelineState(GetShaderDataForDrawStyle(drawStyle).m_drawListTag))
+                {
+                    continue;
+                }
+                AppendInstancedObjects(bufferData->m_opaqueShapes[drawStyle], drawStyle, BlendMode_Off);
+                AppendInstancedObjects(bufferData->m_opaqueBoxes[drawStyle], drawStyle, BlendMode_Off);
+                AppendInstancedObjects(bufferData->m_translucentShapes[drawStyle], drawStyle, BlendMode_Alpha);
+                AppendInstancedObjects(bufferData->m_translucentBoxes[drawStyle], drawStyle, BlendMode_Alpha);
+            }
+            if (m_instancedObjects.empty())
+            {
+                return;
+            }
+
+            // 2. Per view, the batches: the objects of one geometry (a shape's level of detail is the view's) and one
+            //    render state. A batch's instances lie in a row in the instance buffer, translucent ones far to near
+            //    (a farther position has the smaller sort key).
+            struct BatchMember
+            {
+                uint32_t m_key;
+                RHI::DrawItemSortKey m_sortKey;
+                uint32_t m_object;
+            };
+            AZStd::vector<BatchMember> members;
+            AZStd::vector<InstancedBatch> batches;
+            const size_t firstNewInstance = m_batchInstanceData.size();
+            for (auto& view : fpPacket.m_views)
+            {
+                members.clear();
+                for (uint32_t objectIndex = 0; objectIndex < m_instancedObjects.size(); ++objectIndex)
+                {
+                    const InstancedObject& object = m_instancedObjects[objectIndex];
+                    const int drawStyle = static_cast<int>(object.m_stateKey & KeyDrawStyleMask);
+                    if (!view->HasDrawListTag(GetShaderDataForDrawStyle(drawStyle).m_drawListTag))
+                    {
+                        continue;
+                    }
+                    const auto shapeType = static_cast<AuxGeomShapeType>((object.m_stateKey >> KeyGeometryShift) & 0xF);
+                    const LodIndex lodIndex = (shapeType == ShapeType_Count)
+                        ? 0 : GetLodIndexForShape(shapeType, view.get(), object.m_position, object.m_scale);
+                    const bool translucent = ((object.m_stateKey >> KeyBlendShift) & 0x1) == BlendMode_Alpha;
+                    members.push_back({ object.m_stateKey | (lodIndex << KeyLodShift),
+                        translucent ? view->GetSortKeyForPosition(object.m_position) : 0, objectIndex });
+                }
+                AZStd::sort(members.begin(), members.end(), [](const BatchMember& left, const BatchMember& right)
+                {
+                    return left.m_key != right.m_key ? left.m_key < right.m_key : left.m_sortKey < right.m_sortKey;
+                });
+                for (size_t first = 0; first < members.size();)
+                {
+                    size_t end = first;
+                    while (end < members.size() && members[end].m_key == members[first].m_key)
+                    {
+                        m_batchInstanceData.push_back(m_objectInstanceData[members[end].m_object]);
+                        ++end;
+                    }
+                    InstancedBatch batch;
+                    batch.m_view = view.get();
+                    batch.m_key = members[first].m_key;
+                    batch.m_firstInstance = static_cast<uint32_t>(m_batchInstanceData.size() - (end - first));
+                    batch.m_instanceCount = static_cast<uint32_t>(end - first);
+                    batch.m_sortKey = members[first].m_sortKey;
+                    batches.push_back(batch);
+                    first = end;
+                }
+            }
+            if (batches.empty() || !UploadInstanceData(firstNewInstance))
+            {
+                return;
+            }
+
+            // 3. One draw per batch.
+            RHI::DrawPacketBuilder drawPacketBuilder{RHI::MultiDevice::AllDevices};
+            for (const InstancedBatch& batch : batches)
+            {
+                if (auto drawPacket = BuildDrawPacketForBatch(drawPacketBuilder, batch, bufferData->m_viewProjOverrides))
+                {
+                    m_drawPackets.emplace_back(drawPacket);
+                    batch.m_view->AddDrawPacket(drawPacket.get());
+                }
+            }
+        }
+
+        RHI::ConstPtr<RHI::DrawPacket> FixedShapeProcessor::BuildDrawPacketForBatch(
+            RHI::DrawPacketBuilder& drawPacketBuilder, const InstancedBatch& batch, const AZStd::vector<AZ::Matrix4x4>& viewProjOverrides)
+        {
+            // The batch's key, unpacked
+            const int drawStyle = static_cast<int>(batch.m_key & KeyDrawStyleMask);
+            const auto shapeType = static_cast<AuxGeomShapeType>((batch.m_key >> KeyGeometryShift) & 0xF);
+            const LodIndex lodIndex = (batch.m_key >> KeyLodShift) & 0xF;
+            const int32_t viewProjOverrideIndex = static_cast<int32_t>((batch.m_key >> KeyOverrideShift) & KeyOverrideMask) - 1;
+
+            PipelineStateOptions pipelineStateOptions;
+            pipelineStateOptions.m_perpectiveType = (AuxGeomShapePerpectiveType)(viewProjOverrideIndex >= 0);
+            pipelineStateOptions.m_blendMode = (AuxGeomBlendMode)((batch.m_key >> KeyBlendShift) & 0x1);
+            pipelineStateOptions.m_drawStyle = (AuxGeomDrawStyle)drawStyle;
+            pipelineStateOptions.m_depthReadType = (AuxGeomDepthReadType)((batch.m_key >> KeyDepthReadShift) & 0x1);
+            pipelineStateOptions.m_depthWriteType = (AuxGeomDepthWriteType)((batch.m_key >> KeyDepthWriteShift) & 0x1);
+            pipelineStateOptions.m_faceCullMode = (AuxGeomFaceCullMode)((batch.m_key >> KeyFaceCullShift) & 0x3);
+            RPI::Ptr<RPI::PipelineStateForDraw> pipelineState = GetPipelineState(pipelineStateOptions, /*instanced=*/true);
+
+            // One shader resource group for the whole batch: the instance buffer and where the batch starts in it
+            ShaderData& shaderData = m_perObjectInstancedShaderData[drawStyle == DrawStyle_Shaded ? 1 : 0];
+            auto srg = RPI::ShaderResourceGroup::Create(shaderData.m_shaderAsset, shaderData.m_supervariantIndex, shaderData.m_perObjectSrgLayout->GetName());
+            if (!srg)
+            {
+                AZ_Warning("AuxGeom", false, "Failed to create a shader resource group for an instanced AuxGeom draw, Ignoring the draw");
+                return nullptr;
+            }
+            srg->SetBufferView(shaderData.m_instancesIndex, m_instanceBuffer->GetBufferView());
+            srg->SetConstant(shaderData.m_instanceOffsetIndex, batch.m_firstInstance);
+            if (viewProjOverrideIndex >= 0)
+            {
+                srg->SetConstant(shaderData.m_viewProjectionOverrideIndex, viewProjOverrides[viewProjOverrideIndex]);
+            }
+            pipelineState->UpdateSrgVariantFallback(srg);
+            srg->Compile();
+            m_processSrgs.push_back(srg);
+
+            RHI::GeometryView* geometryView = nullptr;
+            if (shapeType == ShapeType_Count)
+            {
+                geometryView = GetBoxGeometryView(drawStyle);
+            }
+            else if (lodIndex < m_shapes[shapeType].m_lodBuffers.size())
+            {
+                geometryView = GetGeometryView(shapeType, drawStyle, lodIndex);
+            }
+            if (!geometryView)
+            {
+                return nullptr;
+            }
+
+            drawPacketBuilder.Begin(nullptr);
+            drawPacketBuilder.SetGeometryView(geometryView);
+            drawPacketBuilder.SetDrawInstanceArguments(RHI::DrawInstanceArguments(batch.m_instanceCount, 0));
+            drawPacketBuilder.AddShaderResourceGroup(srg->GetRHIShaderResourceGroup());
+
+            RHI::StreamBufferIndices streamIndices;
+            streamIndices.AddIndex(PositionStreamIndex);
+            if (drawStyle == DrawStyle_Shaded)
+            {
+                streamIndices.AddIndex(NormalStreamIndex);
+            }
+
+            RHI::DrawPacketBuilder::DrawRequest drawRequest;
+            drawRequest.m_listTag = shaderData.m_drawListTag;
+            drawRequest.m_streamIndices = streamIndices;
+            drawRequest.m_pipelineState = pipelineState->GetRHIPipelineState();
+            drawRequest.m_sortKey = batch.m_sortKey;
+            drawPacketBuilder.AddDrawItem(drawRequest);
+
+            return drawPacketBuilder.End();
+        }
+
+        // ==============================================================================================================
+        // One-by-one drawing
+        // ==============================================================================================================
 
         void FixedShapeProcessor::ProcessObjects(const AuxGeomBufferData* bufferData, const RPI::FeatureProcessor::RenderPacket& fpPacket)
         {
             AZ_PROFILE_SCOPE(AzRender, "FixedShapeProcessor: ProcessObjects");
+
+            if (r_auxGeomInstancedShapes && m_unlitInstancedShader && m_litInstancedShader)
+            {
+                ProcessObjectsInstanced(bufferData, fpPacket);
+                return;
+            }
 
             RHI::DrawPacketBuilder drawPacketBuilder{RHI::MultiDevice::AllDevices};
 
@@ -1459,13 +1766,18 @@ namespace AZ
             FillShaderData(m_unlitShader, m_perObjectShaderData[ShapeLightingStyle_ConstantColor]);
             FillShaderData(m_litShader, m_perObjectShaderData[ShapeLightingStyle_Directional]);
 
+            InitPipelineStates(/*instanced=*/false);
+        }
+
+        void FixedShapeProcessor::InitPipelineStates(bool instanced)
+        {
             // Initialize all pipeline states
             PipelineStateOptions pipelineStateOptions;
             // initialize two base pipeline state first to preserve the blend functions
             pipelineStateOptions.m_perpectiveType = PerspectiveType_ViewProjection;
-            InitPipelineState(pipelineStateOptions);
+            InitPipelineState(pipelineStateOptions, instanced);
             pipelineStateOptions.m_perpectiveType = PerspectiveType_ManualOverride;
-            InitPipelineState(pipelineStateOptions);
+            InitPipelineState(pipelineStateOptions, instanced);
 
             for (uint32_t perspectiveType = 0; perspectiveType < PerspectiveType_Count; perspectiveType++)
             {
@@ -1485,7 +1797,7 @@ namespace AZ
                                 for (uint32_t faceCullMode = 0; faceCullMode < FaceCull_Count; faceCullMode++)
                                 {
                                     pipelineStateOptions.m_faceCullMode = (AuxGeomFaceCullMode)faceCullMode;
-                                    InitPipelineState(pipelineStateOptions);
+                                    InitPipelineState(pipelineStateOptions, instanced);
                                 }
                             }
                         }
@@ -1494,10 +1806,11 @@ namespace AZ
             }
         }
 
-        RPI::Ptr<RPI::PipelineStateForDraw>& FixedShapeProcessor::GetPipelineState(const PipelineStateOptions& pipelineStateOptions)
+        RPI::Ptr<RPI::PipelineStateForDraw>& FixedShapeProcessor::GetPipelineState(const PipelineStateOptions& pipelineStateOptions, bool instanced)
         {
             // The declaration: m_pipelineStates[PerspectiveType_Count][BlendMode_Count][DrawStyle_Count][DepthRead_Count][DepthWrite_Count][FaceCull_Count];
-            return m_pipelineStates[pipelineStateOptions.m_perpectiveType][pipelineStateOptions.m_blendMode][pipelineStateOptions.m_drawStyle]
+            auto& pipelineStates = instanced ? m_instancedPipelineStates : m_pipelineStates;
+            return pipelineStates[pipelineStateOptions.m_perpectiveType][pipelineStateOptions.m_blendMode][pipelineStateOptions.m_drawStyle]
                 [pipelineStateOptions.m_depthReadType][pipelineStateOptions.m_depthWriteType][pipelineStateOptions.m_faceCullMode];
         }
 
@@ -1506,17 +1819,18 @@ namespace AZ
             m_needUpdatePipelineStates = true;
         }
 
-        void FixedShapeProcessor::InitPipelineState(const PipelineStateOptions& pipelineStateOptions)
+        void FixedShapeProcessor::InitPipelineState(const PipelineStateOptions& pipelineStateOptions, bool instanced)
         {
             // Use the the pipeline state for PipelineStateOptions with default values and input perspective type as base pipeline state. Create one if it was empty.
             PipelineStateOptions defaultOptions;
             defaultOptions.m_perpectiveType = pipelineStateOptions.m_perpectiveType;
             defaultOptions.m_drawStyle = pipelineStateOptions.m_drawStyle;
-            RPI::Ptr<RPI::PipelineStateForDraw>& basePipelineState = GetPipelineState(defaultOptions);
+            RPI::Ptr<RPI::PipelineStateForDraw>& basePipelineState = GetPipelineState(defaultOptions, instanced);
             if (basePipelineState.get() == nullptr)
             {
                 // Only DrawStyle_Shaded uses the lit shader. Others use unlit shader
-                auto& shader = (pipelineStateOptions.m_drawStyle == DrawStyle_Shaded) ? m_litShader : m_unlitShader;
+                const bool shaded = pipelineStateOptions.m_drawStyle == DrawStyle_Shaded;
+                auto& shader = instanced ? (shaded ? m_litInstancedShader : m_unlitInstancedShader) : (shaded ? m_litShader : m_unlitShader);
 
                 basePipelineState = aznew RPI::PipelineStateForDraw;
 
@@ -1531,7 +1845,7 @@ namespace AZ
                 m_createdPipelineStates.push_back(&basePipelineState);
             }
 
-            RPI::Ptr<RPI::PipelineStateForDraw>& destPipelineState = GetPipelineState(pipelineStateOptions);
+            RPI::Ptr<RPI::PipelineStateForDraw>& destPipelineState = GetPipelineState(pipelineStateOptions, instanced);
 
             // Copy from base pipeline state. Skip if it's the base pipeline state 
             if (destPipelineState.get() == nullptr)

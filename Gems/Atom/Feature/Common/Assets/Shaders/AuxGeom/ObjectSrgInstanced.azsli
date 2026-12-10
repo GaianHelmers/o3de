@@ -1,0 +1,50 @@
+/*
+ * Copyright (c) Contributors to the Open 3D Engine Project.
+ * For complete copyright and license terms please see the LICENSE at the root of this distribution.
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+#pragma once
+
+#include <Atom/Features/SrgSemantics.azsli>
+
+// One fixed shape or box of an instanced draw. FixedShapeProcessor::InstanceData mirrors this layout (128 bytes).
+struct AuxGeomShapeInstance
+{
+    float4 m_modelToWorldRow0;  // the rows of the 3x4 model to world matrix
+    float4 m_modelToWorldRow1;
+    float4 m_modelToWorldRow2;
+    float4 m_normalMatrixRow0;  // xyz: the rows of the normal matrix (the shaded draw style)
+    float4 m_normalMatrixRow1;
+    float4 m_normalMatrixRow2;
+    float4 m_color;
+    float4 m_pointSize;         // x: the point size (the point draw style)
+};
+
+ShaderResourceGroup ObjectSrg : SRG_PerDraw
+{
+    // The frame's instances; a draw's own start at m_instanceOffset.
+    StructuredBuffer<AuxGeomShapeInstance> m_instances;
+    uint m_instanceOffset;
+    row_major float4x4 m_viewProjectionOverride;
+
+    AuxGeomShapeInstance GetInstance(uint instanceId)
+    {
+        return m_instances[m_instanceOffset + instanceId];
+    }
+}
+
+float3 AuxGeomInstanceWorldPosition(AuxGeomShapeInstance instance, float3 localPosition)
+{
+    const float4 position = float4(localPosition, 1.0);
+    return float3(dot(instance.m_modelToWorldRow0, position), dot(instance.m_modelToWorldRow1, position),
+        dot(instance.m_modelToWorldRow2, position));
+}
+
+float3 AuxGeomInstanceWorldNormal(AuxGeomShapeInstance instance, float3 localNormal)
+{
+    return float3(dot(instance.m_normalMatrixRow0.xyz, localNormal), dot(instance.m_normalMatrixRow1.xyz, localNormal),
+        dot(instance.m_normalMatrixRow2.xyz, localNormal));
+}

@@ -1,0 +1,59 @@
+/*
+ * Copyright (c) Contributors to the Open 3D Engine Project.
+ * For complete copyright and license terms please see the LICENSE at the root of this distribution.
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+// AuxGeomObject.azsl for instanced draws: every instance's transform and color come from a buffer.
+
+#include <viewsrg_all.srgi>
+#include "ObjectSrgInstanced.azsli"
+
+option enum class ViewProjectionMode { ViewProjection, ManualOverride } o_viewProjMode;
+
+struct VSInput
+{
+    float3 m_position : POSITION;
+};
+
+struct VSOutput
+{
+    float4 m_position : SV_Position;
+    float4 m_color : COLOR0;
+    [[vk::builtin("PointSize")]]
+    float  m_pointSize  : PSIZE;
+};
+
+VSOutput MainVS(VSInput vsInput, uint instanceId : SV_InstanceID)
+{
+    VSOutput OUT;
+
+    const AuxGeomShapeInstance instance = ObjectSrg::GetInstance(instanceId);
+    const float3 worldPosition = AuxGeomInstanceWorldPosition(instance, vsInput.m_position);
+    if (o_viewProjMode == ViewProjectionMode::ViewProjection)
+    {
+        OUT.m_position = mul(ViewSrg::m_viewProjectionMatrix, float4(worldPosition, 1.0));
+    }
+    else
+    {
+        OUT.m_position = mul(ObjectSrg::m_viewProjectionOverride, float4(worldPosition, 1.0));
+    }
+    OUT.m_color = instance.m_color;
+    OUT.m_pointSize = instance.m_pointSize.x;
+
+    return OUT;
+}
+
+struct PSOutput
+{
+    float4 m_color : SV_Target0;
+};
+
+PSOutput MainPS(VSOutput input)
+{
+    PSOutput OUT;
+    OUT.m_color = input.m_color;
+    return OUT;
+}

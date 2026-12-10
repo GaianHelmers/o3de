@@ -15,6 +15,7 @@
 #include <Atom/RHI/StreamBufferView.h>
 #include <Atom/RHI/DevicePipelineState.h>
 
+#include <Atom/RPI.Public/Buffer/Buffer.h>
 #include <Atom/RPI.Public/FeatureProcessor.h>
 #include <Atom/RPI.Public/PipelineState.h>
 #include <Atom/RPI.Public/Shader/ShaderResourceGroup.h>
@@ -165,8 +166,10 @@ namespace AZ
             void LoadShaders();
             void FillShaderData(Data::Instance<RPI::Shader>& shader, ShaderData& shaderData);
 
-            void InitPipelineState(const PipelineStateOptions& options);
-            RPI::Ptr<RPI::PipelineStateForDraw>& GetPipelineState(const PipelineStateOptions& pipelineStateOptions);
+            //! instanced: the pipeline states of the instanced shaders (r_auxGeomInstancedShapes).
+            void InitPipelineState(const PipelineStateOptions& options, bool instanced = false);
+            void InitPipelineStates(bool instanced);
+            RPI::Ptr<RPI::PipelineStateForDraw>& GetPipelineState(const PipelineStateOptions& pipelineStateOptions, bool instanced = false);
 
             RHI::GeometryView* GetGeometryView(ObjectBuffers& objectBuffers, int drawStyle);
             RHI::GeometryView* GetGeometryView(AuxGeomShapeType shapeType, int drawStyle, LodIndex lodIndex);
@@ -200,6 +203,53 @@ namespace AZ
                 const AZ::RHI::PipelineState* pipelineState,
                 RHI::DrawItemSortKey sortKey,
                 int drawStyle);
+
+        private: // instanced drawing (r_auxGeomInstancedShapes)
+
+            //! One object as the instanced shaders read it (AuxGeomShapeInstance in ObjectSrgInstanced.azsli): 128 bytes.
+            struct InstanceData
+            {
+                float m_modelToWorld[12];   //!< The rows of the 3x4 model to world matrix
+                float m_normalMatrix[12];   //!< The rows of the 3x3 normal matrix, each padded to 4 floats
+                float m_color[4];
+                float m_pointSize[4];       //!< x: the point size (the point draw style)
+            };
+
+            //! A fixed object (a shape or a box) of the frame, with what decides the draw it joins.
+            struct InstancedObject
+            {
+                AZ::Vector3 m_position;
+                AZ::Vector3 m_scale;
+                uint32_t m_stateKey = 0;    //!< Draw style, blend, depth, cull, geometry, view-projection override
+            };
+
+            //! The objects of one view that share their geometry and render state: one instanced draw.
+            struct InstancedBatch
+            {
+                RPI::View* m_view = nullptr;
+                uint32_t m_key = 0;             //!< The objects' state key, with the level of detail the view gives them
+                uint32_t m_firstInstance = 0;   //!< In the frame's instance buffer
+                uint32_t m_instanceCount = 0;
+                RHI::DrawItemSortKey m_sortKey = 0;
+            };
+
+            //! Draws every fixed shape and box as instances: per view, one draw for each geometry and render state, the
+            //! instances' transforms and colors in one buffer. Where ProcessObjects makes a draw and compiles a shader
+            //! resource group for every single object.
+            void ProcessObjectsInstanced(const AuxGeomBufferData* bufferData, const RPI::FeatureProcessor::RenderPacket& fpPacket);
+
+            //! Loads the instanced shaders and makes their pipeline states, the first time they are asked for.
+            bool LoadInstancedShaders();
+
+            //! Adds the objects of one buffer to the frame's objects, with their instance data.
+            template<typename EntryType>
+            void AppendInstancedObjects(const AZStd::vector<EntryType>& entries, int drawStyle, AuxGeomBlendMode blendMode);
+
+            //! Puts the batches' instance data from firstNewInstance on into the GPU buffer (a larger one when it is full).
+            bool UploadInstanceData(size_t firstNewInstance);
+
+            RHI::ConstPtr<RHI::DrawPacket> BuildDrawPacketForBatch(
+                RHI::DrawPacketBuilder& drawPacketBuilder, const InstancedBatch& batch, const AZStd::vector<AZ::Matrix4x4>& viewProjOverrides);
 
         private: // data
 
@@ -242,8 +292,21 @@ namespace AZ
                 AZ::RHI::ShaderInputNameIndex m_normalMatrixIndex = "m_normalMatrix";
                 AZ::RHI::ShaderInputNameIndex m_viewProjectionOverrideIndex = "m_viewProjectionOverride";
                 AZ::RHI::ShaderInputNameIndex m_pointSizeIndex = "m_pointSize";
+                AZ::RHI::ShaderInputNameIndex m_instancesIndex = "m_instances";             // the instanced shaders
+                AZ::RHI::ShaderInputNameIndex m_instanceOffsetIndex = "m_instanceOffset";   // the instanced shaders
             };
             ShaderData m_perObjectShaderData[ShapeLightingStyle_Count];
+
+            // Instanced drawing: its shaders and pipeline states, and the frame's objects and instance data
+            Data::Instance<RPI::Shader> m_unlitInstancedShader;
+            Data::Instance<RPI::Shader> m_litInstancedShader;
+            ShaderData m_perObjectInstancedShaderData[ShapeLightingStyle_Count];
+            RPI::Ptr<RPI::PipelineStateForDraw> m_instancedPipelineStates[PerspectiveType_Count][BlendMode_Count][DrawStyle_Count][DepthRead_Count][DepthWrite_Count][FaceCull_Count];
+            Data::Instance<RPI::Buffer> m_instanceBuffer;
+            AZStd::vector<InstancedObject> m_instancedObjects;   //!< The objects of the buffer being processed
+            AZStd::vector<InstanceData> m_objectInstanceData;    //!< Their instance data, in the same order
+            AZStd::vector<InstanceData> m_batchInstanceData;     //!< The frame's instance buffer: each batch's instances in a row
+            bool m_instancedShadersTried = false;
             ShaderData& GetShaderDataForDrawStyle(int drawStyle) {return m_perObjectShaderData[drawStyle == DrawStyle_Shaded];}
 
             AZStd::vector<AZ::RHI::ConstPtr<RHI::DrawPacket>> m_drawPackets;
