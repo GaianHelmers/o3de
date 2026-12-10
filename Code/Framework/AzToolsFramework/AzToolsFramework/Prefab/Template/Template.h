@@ -42,6 +42,8 @@ namespace AzToolsFramework
             Template(Template&& other) noexcept;
             Template& operator=(Template&& other) noexcept;
 
+            //! Frees the memory the template's DOM no longer uses, by copying the DOM whole into a new document. A DOM
+            //! that has allocated little since its last collection is left as it is (see the cpp).
             void GarbageCollect();
 
             virtual ~Template() noexcept = default;
@@ -86,6 +88,12 @@ namespace AzToolsFramework
 
             // Flag to tell if this Template has changes that have yet to be saved to file.
             bool m_isDirty = false;
+
+            //! Whether the DOM has allocated enough since its last garbage collection to be worth copying whole.
+            bool HasGrownEnoughToCollect(size_t domBytesNow) const;
+
+            // The bytes the DOM's allocator held right after its last garbage collection (0: never collected).
+            size_t m_domBytesWhenCollected = 0;
 
             // Flag to tell if this Template was generated outside the Editor
             mutable AZStd::optional<bool> m_isProcedural;

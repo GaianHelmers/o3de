@@ -8,6 +8,8 @@
 
 #include <AzToolsFramework/Prefab/Template/Template.h>
 
+#include <AzCore/std/algorithm.h>
+
 #include <AzToolsFramework/Prefab/Link/Link.h>
 #include <AzToolsFramework/Prefab/PrefabDomUtils.h>
 #include <AzToolsFramework/Prefab/PrefabSystemComponentInterface.h>
@@ -16,6 +18,14 @@ namespace AzToolsFramework
 {
     namespace Prefab
     {
+        namespace
+        {
+            // A template's DOM is garbage-collected once it has allocated this much since its last collection: a share
+            // of its size then, and at least an absolute amount (a small template is not copied for a few bytes).
+            constexpr size_t GarbageCollectMinGrowthPercent = 25;
+            constexpr size_t GarbageCollectMinGrowthBytes = 1024 * 1024;
+        } // namespace
+
         Template::Template(const AZ::IO::Path& filePath, PrefabDom prefabDom)
             : m_filePath(filePath)
             , m_prefabDom(AZStd::move(prefabDom))
@@ -53,6 +63,7 @@ namespace AzToolsFramework
             : m_links(AZStd::move(other.m_links))
             , m_filePath(AZStd::move(other.m_filePath))
             , m_isLoadedWithErrors(AZStd::move(other.m_isLoadedWithErrors))
+            , m_domBytesWhenCollected(other.m_domBytesWhenCollected)
         {
             m_prefabDom.Swap(other.m_prefabDom);
         }
@@ -64,14 +75,35 @@ namespace AzToolsFramework
                 m_links = AZStd::move(other.m_links);
                 m_filePath = AZStd::move(other.m_filePath);
                 m_isLoadedWithErrors = AZStd::move(other.m_isLoadedWithErrors);
+                m_domBytesWhenCollected = other.m_domBytesWhenCollected;
                 m_prefabDom.Swap(other.m_prefabDom);
             }
             
             return *this;
         }
 
+        bool Template::HasGrownEnoughToCollect(size_t domBytesNow) const
+        {
+            if (m_domBytesWhenCollected == 0 || domBytesNow <= m_domBytesWhenCollected)
+            {
+                return m_domBytesWhenCollected == 0; // never collected: collect. Not grown at all: nothing to free.
+            }
+            // What the allocator handed out since the last collection bounds what the DOM no longer uses: a document's
+            // allocator never takes memory back, so every changed value leaves its old memory behind.
+            const size_t growth = domBytesNow - m_domBytesWhenCollected;
+            const size_t minGrowthOfSize = m_domBytesWhenCollected / 100 * GarbageCollectMinGrowthPercent;
+            return growth >= AZStd::max(minGrowthOfSize, GarbageCollectMinGrowthBytes);
+        }
+
         void Template::GarbageCollect()
         {
+            // Copying the whole DOM costs in proportion to the template's size, whatever the change left behind: an
+            // edit of one entity in a large level would copy the level. So the DOM is left to grow a bounded amount.
+            if (!HasGrownEnoughToCollect(m_prefabDom.GetAllocator().Size()))
+            {
+                return;
+            }
+
             // rapidjson does not actually free allocations until the PrefabDom object itself goes out of scope.
             // Even calling CopyFrom, or pointer Set, setvalue, etc, just adds additional memory into the objects allocator
             // without freeing pages already allocated (even if nothing points to them anymore except the allocator's page list).
@@ -81,6 +113,7 @@ namespace AzToolsFramework
             PrefabDom newDom;
             newDom.CopyFrom(m_prefabDom, newDom.GetAllocator(), true);
             m_prefabDom.Swap(newDom);
+            m_domBytesWhenCollected = m_prefabDom.GetAllocator().Size();
         }
 
         bool Template::IsValid() const
