@@ -92,6 +92,8 @@ namespace PhysX
     private:
         void UpdateCachedSamplePoints() const;
         void CreateStaticEditorCollider();
+        //! Moves the body in the Editor's physics scene to the entity's transform. False when there is no body to move.
+        bool MoveStaticEditorCollider();
         AZ::u32 OnConfigurationChanged();
         void UpdateShapeConfigs();
         void UpdateBoxConfig(const AZ::Vector3& scale);

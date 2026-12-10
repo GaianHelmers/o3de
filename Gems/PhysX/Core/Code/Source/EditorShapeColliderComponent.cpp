@@ -308,6 +308,24 @@ namespace PhysX
         AzPhysics::SimulatedBodyComponentRequestsBus::Handler::BusConnect(GetEntityId());
     }
 
+    bool EditorShapeColliderComponent::MoveStaticEditorCollider()
+    {
+        if (!m_sceneInterface || m_editorBodyHandle == AzPhysics::InvalidSimulatedBodyHandle)
+        {
+            return false;
+        }
+
+        AzPhysics::SimulatedBody* body = m_sceneInterface->GetSimulatedBodyFromHandle(m_editorSceneHandle, m_editorBodyHandle);
+        if (!body)
+        {
+            return false;
+        }
+
+        // As CreateStaticEditorCollider places it: at the entity's position and orientation (a body has no scale).
+        body->SetTransform(GetWorldTM());
+        return true;
+    }
+
     AZ::u32 EditorShapeColliderComponent::OnConfigurationChanged()
     {
         m_colliderConfig.m_materialSlots.SetSlots(Physics::MaterialDefaultSlot::Default);
@@ -744,11 +762,15 @@ namespace PhysX
         {
             return;
         }
+        // The shapes depend on the scale only: a move or a turn leaves them as they are, and the body can be moved.
+        const bool sameScale = world.GetUniformScale() == m_cachedWorldTransform.GetUniformScale();
         m_cachedWorldTransform = world;
 
-        UpdateShapeConfigs();
-
-        CreateStaticEditorCollider();
+        if (!sameScale || !MoveStaticEditorCollider())
+        {
+            UpdateShapeConfigs();
+            CreateStaticEditorCollider();
+        }
         m_geometryCache.m_cachedSamplePointsDirty = true;
         Physics::ColliderComponentEventBus::Event(GetEntityId(), &Physics::ColliderComponentEvents::OnColliderChanged);
     }
