@@ -15,6 +15,65 @@
 
 namespace AZ
 {
+    namespace
+    {
+        bool IsHexDigit(char character)
+        {
+            return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
+                (character >= 'A' && character <= 'F');
+        }
+
+        // The end of a uuid in braces that starts at begin, or nullptr when there is none there: "{", then groups of
+        // 8, 4, 4, 4 and 12 hexadecimal digits of either case with or without a dash between them, then "}".
+        const char* MatchBracedUuid(const char* begin, const char* end)
+        {
+            static constexpr size_t GroupSizes[] = { 8, 4, 4, 4, 12 };
+
+            if (begin == end || *begin != '{')
+            {
+                return nullptr;
+            }
+
+            const char* position = begin + 1;
+            bool firstGroup = true;
+            for (const size_t groupSize : GroupSizes)
+            {
+                if (!firstGroup && position != end && *position == '-')
+                {
+                    ++position;
+                }
+                firstGroup = false;
+
+                if (static_cast<size_t>(end - position) < groupSize)
+                {
+                    return nullptr;
+                }
+                for (size_t digit = 0; digit < groupSize; ++digit, ++position)
+                {
+                    if (!IsHexDigit(*position))
+                    {
+                        return nullptr;
+                    }
+                }
+            }
+
+            return (position != end && *position == '}') ? position + 1 : nullptr;
+        }
+
+        // The first uuid in braces in a text (empty when there is none).
+        AZStd::string_view FindBracedUuid(const char* begin, const char* end)
+        {
+            for (const char* position = begin; position != end; ++position)
+            {
+                if (const char* uuidEnd = MatchBracedUuid(position, end))
+                {
+                    return AZStd::string_view(position, static_cast<size_t>(uuidEnd - position));
+                }
+            }
+            return {};
+        }
+    } // namespace
+
     AZ_CLASS_ALLOCATOR_IMPL(JsonUuidSerializer, SystemAllocator);
 
     JsonUuidSerializer::MessageResult::MessageResult(AZStd::string_view message, JsonSerializationResult::ResultCode result)
@@ -27,8 +86,6 @@ namespace AZ
         : m_zeroUuidString(AZ::Uuid::CreateNull().ToString<AZStd::string>())
         , m_zeroUuidStringNoDashes(AZ::Uuid::CreateNull().ToString<AZStd::string>(true, false))
     {
-        m_uuidFormat = AZStd::regex(R"(\{[a-f0-9]{8}-?[a-f0-9]{4}-?[a-f0-9]{4}-?[a-f0-9]{4}-?[a-f0-9]{12}\})",
-            AZStd::regex_constants::icase | AZStd::regex_constants::optimize);
     }
 
     auto JsonUuidSerializer::GetOperationsFlags() const -> OperationFlags
@@ -80,12 +137,12 @@ namespace AZ
 
         case rapidjson::kStringType:
         {
-            AZStd::smatch uuidMatch;
-            if (AZStd::regex_search(inputValue.GetString(), inputValue.GetString() + inputValue.GetStringLength(), uuidMatch, m_uuidFormat))
+            // The uuid may be anywhere in the string (a type is stored as its uuid followed by its name).
+            const AZStd::string_view uuidText =
+                FindBracedUuid(inputValue.GetString(), inputValue.GetString() + inputValue.GetStringLength());
+            if (!uuidText.empty())
             {
-                AZ_Assert(uuidMatch.size() > 0, "Regex found uuid pattern, but zero matches were returned.");
-                size_t stringLength = uuidMatch.suffix().first - uuidMatch[0].first;
-                AZ::Uuid temp = Uuid::CreateString(uuidMatch[0].first, stringLength);
+                AZ::Uuid temp = Uuid::CreateString(uuidText.data(), uuidText.size());
                 if (temp.IsNull())
                 {
                     return MessageResult("Failed to create uuid from string.",
