@@ -14,6 +14,9 @@
 #include <AzCore/Asset/AssetCommon.h>
 #include <AzCore/Component/EntityBus.h>
 #include <AzCore/Memory/SystemAllocator.h>
+#include <AzCore/std/containers/unordered_map.h>
+#include <AzCore/std/containers/unordered_set.h>
+#include <AzCore/std/optional.h>
 
 #include <AzToolsFramework/API/EntityCompositionNotificationBus.h>
 #include <AzToolsFramework/API/ToolsApplicationAPI.h>
@@ -267,6 +270,27 @@ namespace AzToolsFramework
 
         bool AreAllDescendantsSameLockState(const AZ::EntityId& entityId) const;
         bool AreAllDescendantsSameVisibleState(const AZ::EntityId& entityId) const;
+
+        // A row asks the three questions above at every repaint, and a walk of every entity under it answered each.
+        // So the answers are kept until something that decides them changes:
+        //  - the lock and visibility answers per entity, until a lock, visibility or hierarchy change;
+        //  - the entities with a selected entity under them: every ancestor of a selected entity, found by walking up
+        //    from the selection, until a selection or hierarchy change.
+        struct DescendantStates
+        {
+            AZStd::optional<bool> m_sameLockState;
+            AZStd::optional<bool> m_sameVisibleState;
+        };
+        mutable AZStd::unordered_map<AZ::EntityId, DescendantStates> m_descendantStates;
+        mutable AZStd::unordered_set<AZ::EntityId> m_ancestorsOfSelection;
+        mutable bool m_ancestorsOfSelectionKnown = false;
+        void InvalidateDescendantStates();
+        void InvalidateAncestorsOfSelection();
+
+        // The walks themselves
+        bool FindSameLockStateInDescendants(const AZ::EntityId& entityId) const;
+        bool FindSameVisibleStateInDescendants(const AZ::EntityId& entityId) const;
+        void FindAncestorsOfSelection() const;
 
         // These are needed until we completely disassociated selection control from the outliner state to
         // keep track of selection state before/during/after filtering and searching

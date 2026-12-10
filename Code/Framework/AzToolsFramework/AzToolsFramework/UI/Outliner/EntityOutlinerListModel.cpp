@@ -1165,6 +1165,8 @@ namespace AzToolsFramework
 
     void EntityOutlinerListModel::OnEntityInfoResetEnd()
     {
+        InvalidateDescendantStates();
+        InvalidateAncestorsOfSelection();
         m_layoutResetQueued = true;
         endResetModel();
         QTimer::singleShot(0, this, &EntityOutlinerListModel::ProcessEntityInfoResetEnd);
@@ -1194,6 +1196,8 @@ namespace AzToolsFramework
     {
         (void)parentId;
         AZ_PROFILE_FUNCTION(AzToolsFramework);
+        InvalidateDescendantStates();
+        InvalidateAncestorsOfSelection();
         endInsertRows();
 
         //expand ancestors if a new descendant is already selected
@@ -1263,6 +1267,8 @@ namespace AzToolsFramework
         (void)childId;
         AZ_PROFILE_FUNCTION(AzToolsFramework);
 
+        InvalidateDescendantStates();
+        InvalidateAncestorsOfSelection();
         endRemoveRows();
 
         //must refresh partial lock/visibility of parents
@@ -1292,6 +1298,7 @@ namespace AzToolsFramework
 
     void EntityOutlinerListModel::OnEntityInfoUpdatedSelection(AZ::EntityId entityId, bool selected)
     {
+        InvalidateAncestorsOfSelection();
         //update all ancestors because they will show highlight if ancestor is selected
         QueueAncestorUpdate(entityId);
 
@@ -1312,6 +1319,7 @@ namespace AzToolsFramework
 
     void EntityOutlinerListModel::OnEntityInfoUpdatedLocked(AZ::EntityId entityId, bool /*locked*/)
     {
+        InvalidateDescendantStates();
         // Prevent a SelectEntity call occurring during the update to stop the item clicked from scrolling away.
         m_suppressNextSelectEntity = true;
 
@@ -1322,6 +1330,7 @@ namespace AzToolsFramework
 
     void EntityOutlinerListModel::OnEntityInfoUpdatedVisibility(AZ::EntityId entityId, bool /*visible*/)
     {
+        InvalidateDescendantStates();
         // Prevent a SelectEntity call occurring during the update to stop the item clicked from scrolling away.
         m_suppressNextSelectEntity = true;
 
@@ -1701,27 +1710,73 @@ namespace AzToolsFramework
         m_dropOperationInProgress = inProgress;
     }
 
-    bool EntityOutlinerListModel::HasSelectedDescendant(const AZ::EntityId& entityId) const
+    // ==================================================================================================================
+    // What a row shows about the entities under it
+    // ==================================================================================================================
+
+    void EntityOutlinerListModel::InvalidateDescendantStates()
     {
-        //TODO result can be cached in mutable map and cleared when any descendant changes to avoid recursion in deep hierarchies
-        EntityIdList children;
-        EditorEntityInfoRequestBus::EventResult(children, entityId, &EditorEntityInfoRequestBus::Events::GetChildren);
-        for (auto childId : children)
+        m_descendantStates.clear();
+    }
+
+    void EntityOutlinerListModel::InvalidateAncestorsOfSelection()
+    {
+        m_ancestorsOfSelectionKnown = false;
+    }
+
+    void EntityOutlinerListModel::FindAncestorsOfSelection() const
+    {
+        m_ancestorsOfSelection.clear();
+        EntityIdList selectedEntities;
+        ToolsApplicationRequestBus::BroadcastResult(selectedEntities, &ToolsApplicationRequests::GetSelectedEntities);
+        for (const AZ::EntityId& selectedEntity : selectedEntities)
         {
-            bool isSelected = false;
-            EditorEntityInfoRequestBus::EventResult(isSelected, childId, &EditorEntityInfoRequestBus::Events::IsSelected);
-            if (isSelected || HasSelectedDescendant(childId))
+            // Up from the selected entity, until the top or an entity whose ancestors are already in.
+            AZ::EntityId ancestor;
+            EditorEntityInfoRequestBus::EventResult(ancestor, selectedEntity, &EditorEntityInfoRequestBus::Events::GetParent);
+            while (ancestor.IsValid() && m_ancestorsOfSelection.insert(ancestor).second)
             {
-                return true;
+                AZ::EntityId next;
+                EditorEntityInfoRequestBus::EventResult(next, ancestor, &EditorEntityInfoRequestBus::Events::GetParent);
+                ancestor = next;
             }
         }
-        return false;
+        m_ancestorsOfSelectionKnown = true;
+    }
+
+    bool EntityOutlinerListModel::HasSelectedDescendant(const AZ::EntityId& entityId) const
+    {
+        // An entity has a selected entity under it exactly when it is an ancestor of a selected entity.
+        if (!m_ancestorsOfSelectionKnown)
+        {
+            FindAncestorsOfSelection();
+        }
+        return m_ancestorsOfSelection.contains(entityId);
     }
 
     bool EntityOutlinerListModel::AreAllDescendantsSameLockState(const AZ::EntityId& entityId) const
     {
+        AZStd::optional<bool>& sameLockState = m_descendantStates[entityId].m_sameLockState;
+        if (!sameLockState.has_value())
+        {
+            sameLockState = FindSameLockStateInDescendants(entityId);
+        }
+        return sameLockState.value();
+    }
+
+    bool EntityOutlinerListModel::AreAllDescendantsSameVisibleState(const AZ::EntityId& entityId) const
+    {
+        AZStd::optional<bool>& sameVisibleState = m_descendantStates[entityId].m_sameVisibleState;
+        if (!sameVisibleState.has_value())
+        {
+            sameVisibleState = FindSameVisibleStateInDescendants(entityId);
+        }
+        return sameVisibleState.value();
+    }
+
+    bool EntityOutlinerListModel::FindSameLockStateInDescendants(const AZ::EntityId& entityId) const
+    {
         AZ_PROFILE_FUNCTION(AzToolsFramework);
-        //TODO result can be cached in mutable map and cleared when any descendant changes to avoid recursion in deep hierarchies
         bool isLocked = false;
         EditorEntityInfoRequestBus::EventResult(isLocked, entityId, &EditorEntityInfoRequestBus::Events::IsJustThisEntityLocked);
 
@@ -1731,7 +1786,7 @@ namespace AzToolsFramework
         {
             bool isLockedChild = false;
             EditorEntityInfoRequestBus::EventResult(isLockedChild, childId, &EditorEntityInfoRequestBus::Events::IsJustThisEntityLocked);
-            if (isLocked != isLockedChild || !AreAllDescendantsSameLockState(childId))
+            if (isLocked != isLockedChild || !FindSameLockStateInDescendants(childId))
             {
                 return false;
             }
@@ -1739,10 +1794,9 @@ namespace AzToolsFramework
         return true;
     }
 
-    bool EntityOutlinerListModel::AreAllDescendantsSameVisibleState(const AZ::EntityId& entityId) const
+    bool EntityOutlinerListModel::FindSameVisibleStateInDescendants(const AZ::EntityId& entityId) const
     {
         AZ_PROFILE_FUNCTION(AzToolsFramework);
-        //TODO result can be cached in mutable map and cleared when any descendant changes to avoid recursion in deep hierarchies
 
         bool isVisible = IsEntitySetToBeVisible(entityId);
 
@@ -1751,7 +1805,7 @@ namespace AzToolsFramework
         for (auto childId : children)
         {
             bool isVisibleChild = IsEntitySetToBeVisible(childId);
-            if (isVisible != isVisibleChild || !AreAllDescendantsSameVisibleState(childId))
+            if (isVisible != isVisibleChild || !FindSameVisibleStateInDescendants(childId))
             {
                 return false;
             }
@@ -1786,6 +1840,8 @@ namespace AzToolsFramework
 
     void EntityOutlinerListModel::OnPrepareForContextReset()
     {
+        InvalidateDescendantStates();
+        InvalidateAncestorsOfSelection();
         if (m_filterString.size() > 0 || m_componentFilters.size() > 0)
         {
             m_isFilterDirty = true;
