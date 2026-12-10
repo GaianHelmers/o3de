@@ -56,6 +56,7 @@ namespace AzToolsFramework
 
         void EditorSelectionAccentSystemComponent::AfterEntitySelectionChanged(const AzToolsFramework::EntityIdList&, const AzToolsFramework::EntityIdList&)
         {
+            m_selectionChanged = true;
             if (!m_isAccentRefreshQueued)
             {
                 QueueAccentRefresh();
@@ -71,8 +72,16 @@ namespace AzToolsFramework
                 [this]()
                 {
                     AZ_PROFILE_SCOPE(AzToolsFramework, "EditorSelectionAccentSystemComponent::QueueAccentRefresh:AccentRefreshCallback");
-                    InvalidateAccents();
-                    RecalculateAndApplyAccents();
+                    // Only another selection changes the selection's accents; another hovered entity changes its own.
+                    if (m_selectionChanged)
+                    {
+                        InvalidateAccents();
+                        RecalculateAndApplyAccents();
+                    }
+                    else
+                    {
+                        RefreshHoverAccents();
+                    }
                     m_isAccentRefreshQueued = false;
                 };
 
@@ -94,6 +103,40 @@ namespace AzToolsFramework
                 AzToolsFramework::ComponentEntityEditorRequestBus::Event(accentedEntity, &AzToolsFramework::ComponentEntityEditorRequests::SetSandboxObjectAccent, ComponentEntityAccentType::None);
             }
             m_currentlyAccentedEntities.clear();
+            m_selectionAccents.clear();
+            m_hoverAccentedEntities.clear();
+        }
+
+        void EditorSelectionAccentSystemComponent::RefreshHoverAccents()
+        {
+            AZ_PROFILE_FUNCTION(AzToolsFramework);
+            AzToolsFramework::EntityIdList highlightedEntities;
+            AzToolsFramework::ToolsApplicationRequests::Bus::BroadcastResult(highlightedEntities, &AzToolsFramework::ToolsApplicationRequests::GetHighlightedEntities);
+
+            // An entity no longer hovered gets the accent the selection gives it back (none outside the selection)
+            for (const AZ::EntityId& hoveredEntity : m_hoverAccentedEntities)
+            {
+                if (AZStd::find(highlightedEntities.begin(), highlightedEntities.end(), hoveredEntity) != highlightedEntities.end())
+                {
+                    continue;
+                }
+                const auto selectionAccent = m_selectionAccents.find(hoveredEntity);
+                const ComponentEntityAccentType accent =
+                    (selectionAccent != m_selectionAccents.end()) ? selectionAccent->second : ComponentEntityAccentType::None;
+                AzToolsFramework::ComponentEntityEditorRequestBus::Event(hoveredEntity, &ComponentEntityEditorRequests::SetSandboxObjectAccent, accent);
+                if (accent == ComponentEntityAccentType::None)
+                {
+                    m_currentlyAccentedEntities.erase(hoveredEntity);
+                }
+            }
+            m_hoverAccentedEntities.clear();
+
+            for (const AZ::EntityId& highlightedEntity : highlightedEntities)
+            {
+                AzToolsFramework::ComponentEntityEditorRequestBus::Event(highlightedEntity, &ComponentEntityEditorRequests::SetSandboxObjectAccent, ComponentEntityAccentType::Hover);
+                m_currentlyAccentedEntities.insert(highlightedEntity);
+                m_hoverAccentedEntities.insert(highlightedEntity);
+            }
         }
 
         void EditorSelectionAccentSystemComponent::RecalculateAndApplyAccents()
@@ -109,6 +152,7 @@ namespace AzToolsFramework
                 // Set selected entities accent to 'Selected'
                 AzToolsFramework::ComponentEntityEditorRequestBus::Event(selectedEntity, &AzToolsFramework::ComponentEntityEditorRequests::SetSandboxObjectAccent, ComponentEntityAccentType::Selected);
                 m_currentlyAccentedEntities.insert(selectedEntity);
+                m_selectionAccents[selectedEntity] = ComponentEntityAccentType::Selected;
 
                 // Find all selected entities children and Set their accent to 'Parent Selected'
                 AzToolsFramework::EntityIdList descendants;
@@ -120,6 +164,7 @@ namespace AzToolsFramework
                     {
                         AzToolsFramework::ComponentEntityEditorRequestBus::Event(descendant, &ComponentEntityEditorRequests::SetSandboxObjectAccent, ComponentEntityAccentType::ParentSelected);
                         m_currentlyAccentedEntities.insert(descendant);
+                        m_selectionAccents.emplace(descendant, ComponentEntityAccentType::ParentSelected);
                     }
                 }
             }
@@ -134,7 +179,9 @@ namespace AzToolsFramework
             {
                 AzToolsFramework::ComponentEntityEditorRequestBus::Event(highlightedEntity, &ComponentEntityEditorRequests::SetSandboxObjectAccent, ComponentEntityAccentType::Hover);
                 m_currentlyAccentedEntities.insert(highlightedEntity);
+                m_hoverAccentedEntities.insert(highlightedEntity);
             }
+            m_selectionChanged = false;
         }
 
         void EditorSelectionAccentSystemComponent::Deactivate()

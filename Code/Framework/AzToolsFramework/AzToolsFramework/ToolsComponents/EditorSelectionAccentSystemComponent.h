@@ -9,6 +9,8 @@
 
 #include <AzToolsFramework/AzToolsFrameworkAPI.h>
 #include <AzCore/Component/Component.h>
+#include <AzCore/std/containers/unordered_map.h>
+#include <AzCore/std/containers/unordered_set.h>
 #include <AzToolsFramework/API/ToolsApplicationAPI.h>
 #include "EditorSelectionAccentingBus.h"
 
@@ -78,8 +80,23 @@ namespace AzToolsFramework
             */
             void RecalculateAndApplyAccents();
 
+            /**
+            * \brief Applies the hover accent to the entities highlighted now, and gives those no longer highlighted
+            * the accent the selection gives them back. The selection's own accents are left as they are.
+            */
+            void RefreshHoverAccents();
+
             // Stores a list of entities that are currently accented
             AZStd::unordered_set<AZ::EntityId> m_currentlyAccentedEntities;
+
+            // The accent the selection gives each entity (the selected ones, and every entity under them)
+            AZStd::unordered_map<AZ::EntityId, ComponentEntityAccentType> m_selectionAccents;
+
+            // The entities that carry the hover accent now
+            AZStd::unordered_set<AZ::EntityId> m_hoverAccentedEntities;
+
+            // Whether the selection changed since the accents were last applied (else only the highlighting did)
+            bool m_selectionChanged = true;
 
             // Indicates if a refresh of accenting is already queued
             bool m_isAccentRefreshQueued = false;
