@@ -824,7 +824,11 @@ namespace AzToolsFramework
             //! instances: they are set aside, the template is built and stored with an empty Instances, and they go back in the
             //! place the store gives Instances. They keep the DOMs their links wrote: each source template was sanitized when it
             //! loaded, and a link writes its instance's DOM again whenever its source template or its patches change.
-            bool SanitizeOwnEntities(PrefabDom& templateDom, PrefabDomValue::MemberIterator instancesMember)
+            //! The flags are those of the load (the default) or of the save.
+            bool SanitizeOwnEntities(
+                PrefabDom& templateDom, PrefabDomValue::MemberIterator instancesMember,
+                PrefabDomUtils::LoadFlags loadFlags = PrefabDomUtils::LoadFlags::ReportDeprecatedComponents,
+                PrefabDomUtils::StoreFlags storeFlags = PrefabDomUtils::StoreFlags::None)
             {
                 // The nested instances stay in the template's allocator: this path keeps the template's DOM.
                 PrefabDomValue nestedInstances;
@@ -832,7 +836,7 @@ namespace AzToolsFramework
                 instancesMember->value.SetObject();
 
                 Instance ownInstance;
-                if (!PrefabDomUtils::LoadInstanceFromPrefabDom(ownInstance, templateDom, PrefabDomUtils::LoadFlags::ReportDeprecatedComponents))
+                if (!PrefabDomUtils::LoadInstanceFromPrefabDom(ownInstance, templateDom, loadFlags))
                 {
                     instancesMember->value.Swap(nestedInstances); // the template as it was
                     return false;
@@ -840,7 +844,7 @@ namespace AzToolsFramework
                 PrefabDomUtils::ReferencesOutsideInstanceMetadata referencesIntoNestedInstances;
                 CollectReferencesIntoNestedInstances(templateDom, nestedInstances, ownInstance, referencesIntoNestedInstances);
                 PrefabDom ownDom;
-                if (!PrefabDomUtils::StoreInstanceInPrefabDom(ownInstance, ownDom, referencesIntoNestedInstances))
+                if (!PrefabDomUtils::StoreInstanceInPrefabDom(ownInstance, ownDom, referencesIntoNestedInstances, storeFlags))
                 {
                     instancesMember->value.Swap(nestedInstances); // the template as it was
                     return false;
@@ -944,6 +948,18 @@ namespace AzToolsFramework
             if (!savingTemplateDom)
             {
                 return false;
+            }
+
+            // A template with nested instances strips its own entities only: the save writes each nested instance as its
+            // link (CopyTemplateIntoPrefabFileFormat), so what a build and a store would make of it is never written.
+            PrefabDom& savingTemplateDomRef = savingTemplateDom->get();
+            PrefabDomValue::MemberIterator instancesMember = savingTemplateDomRef.FindMember(PrefabDomUtils::InstancesName);
+            if (instancesMember != savingTemplateDomRef.MemberEnd() && instancesMember->value.IsObject() &&
+                instancesMember->value.MemberCount() > 0)
+            {
+                return SanitizeOwnEntities(
+                    savingTemplateDomRef, instancesMember, PrefabDomUtils::LoadFlags::None,
+                    PrefabDomUtils::StoreFlags::StripDefaultValues | PrefabDomUtils::StoreFlags::StripLinkIds);
             }
 
             Instance savingPrefabInstance;
