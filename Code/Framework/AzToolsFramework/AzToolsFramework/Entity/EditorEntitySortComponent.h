@@ -18,13 +18,14 @@ namespace AzToolsFramework
 {
     namespace Components
     {
+        class EditorEntitySortListener;
+
         class AZTF_API EditorEntitySortComponent
             : public AzToolsFramework::Components::EditorComponentBase
             , public EditorEntitySortRequestBus::Handler
-            , public EditorEntityContextNotificationBus::Handler
-            , public AzToolsFramework::Prefab::PrefabPublicNotificationBus::Handler
         {
             friend class JsonEditorEntitySortComponentSerializer;
+            friend class EditorEntitySortListener;
 
         public:
             AZ_COMPONENT(EditorEntitySortComponent, "{6EA1E03D-68B2-466D-97F7-83998C8C27F0}", EditorComponentBase);
@@ -50,15 +51,14 @@ namespace AzToolsFramework
             bool CanMoveChildEntityDown(const AZ::EntityId& entityId) override;
             void MoveChildEntityDown(const AZ::EntityId& entityId) override;
 
-            //////////////////////////////////////////////////////////////////////////
-            // EditorEntityContextNotificationBus::Handler
-            void OnEntityStreamLoadSuccess() override;
-            //////////////////////////////////////////////////////////////////////////
-
-            void OnPrefabInstancePropagationBegin() override;
-            void OnPrefabInstancePropagationEnd() override;
         private:
+            // The editor-wide notifications this component acts on. EditorEntitySortListener hears them, for every
+            // sort component, and calls these.
+            void OnEntityStreamLoadSuccess();
+            void OnPrefabInstancePropagationEnd();
+
             void MarkDirtyAndSendChangedEvent();
+            bool IgnoresIncomingOrderChanges() const;
             bool AddChildEntityInternal(const AZ::EntityId& entityId, bool addToBack, EntityOrderArray::iterator insertPosition);
 
             ///////////////
@@ -120,7 +120,7 @@ namespace AzToolsFramework
             EntityOrderCache m_childEntityOrderCache; ///< The map of entity id to index for quick look up
 
             bool m_entityOrderIsDirty = true; ///< This flag indicates our stored serialization order data is out of date and must be rebuilt before serialization occurs
-            bool m_ignoreIncomingOrderChanges = false; ///< This is set when prefab propagation occurs so that non-authored order changes can be ignored
+            AZ::u64 m_propagationsBeforeJoining = 0; ///< How many prefab propagations EditorEntitySortListener had seen begin when this component joined it
             bool m_shouldSanityCheckStateAfterPropagation = false; //< This is set after activation, to queue a cleanup of any invalid state after the next prefab propagation.
         };
     }

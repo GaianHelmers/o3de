@@ -9,6 +9,9 @@
 #include "EditorEntityInfoBus.h"
 #include "EditorEntityHelpers.h"
 #include <AzCore/Component/TransformBus.h>
+#include <AzCore/Memory/SystemAllocator.h>
+#include <AzCore/std/containers/unordered_set.h>
+#include <AzCore/std/containers/vector.h>
 #include <AzFramework/Translation/TranslationDef.h>
 #include <AzCore/Debug/Profiler.h>
 #include <AzCore/Serialization/EditContext.h>
@@ -26,6 +29,155 @@ namespace AzToolsFramework
 {
     namespace Components
     {
+        // ==============================================================================================================
+        // One listener for every sort component
+        // ==============================================================================================================
+
+        //! Hears the editor-wide notifications the sort components act on, for all of them. The two buses carry
+        //! notifications for the whole Editor (an entity deleted, a template marked dirty, ...), and every entity with
+        //! children has a sort component: connected one by one, each notification would call them all.
+        //! It exists while a component has joined it. Main thread only, as the components' own connections were.
+        class EditorEntitySortListener
+            : private EditorEntityContextNotificationBus::Handler
+            , private Prefab::PrefabPublicNotificationBus::Handler
+        {
+        public:
+            AZ_CLASS_ALLOCATOR(EditorEntitySortListener, AZ::SystemAllocator);
+
+            static void Add(EditorEntitySortComponent* component);
+            static void Remove(EditorEntitySortComponent* component);
+
+            //! The component is checked at the end of the next prefab propagation (see its Activate).
+            static void AwaitSanityCheck(EditorEntitySortComponent* component);
+
+            //! Whether a prefab propagation is going on that began after the component joined. One that began before
+            //! does not count: the component was not there to hear of it.
+            static bool IsPropagatingFor(const EditorEntitySortComponent& component);
+
+        private:
+            EditorEntitySortListener();
+            ~EditorEntitySortListener();
+
+            // EditorEntityContextNotificationBus
+            void OnEntityStreamLoadSuccess() override;
+
+            // PrefabPublicNotificationBus
+            void OnPrefabInstancePropagationBegin() override;
+            void OnPrefabInstancePropagationEnd() override;
+
+            static void DeleteIfUnused();
+
+            AZStd::unordered_set<EditorEntitySortComponent*> m_components;
+            AZStd::unordered_set<EditorEntitySortComponent*> m_awaitingSanityCheck;
+            AZ::u64 m_propagationsBegun = 0;
+            bool m_propagationInProgress = false;
+            bool m_notifying = false; //!< Set while the components are called: the listener is not deleted under them
+
+            static EditorEntitySortListener* s_listener;
+        };
+
+        EditorEntitySortListener* EditorEntitySortListener::s_listener = nullptr;
+
+        EditorEntitySortListener::EditorEntitySortListener()
+        {
+            EditorEntityContextNotificationBus::Handler::BusConnect();
+            Prefab::PrefabPublicNotificationBus::Handler::BusConnect();
+        }
+
+        EditorEntitySortListener::~EditorEntitySortListener()
+        {
+            Prefab::PrefabPublicNotificationBus::Handler::BusDisconnect();
+            EditorEntityContextNotificationBus::Handler::BusDisconnect();
+        }
+
+        void EditorEntitySortListener::Add(EditorEntitySortComponent* component)
+        {
+            if (!s_listener)
+            {
+                s_listener = aznew EditorEntitySortListener();
+            }
+            s_listener->m_components.insert(component);
+            component->m_propagationsBeforeJoining = s_listener->m_propagationsBegun;
+        }
+
+        void EditorEntitySortListener::Remove(EditorEntitySortComponent* component)
+        {
+            if (s_listener)
+            {
+                s_listener->m_components.erase(component);
+                s_listener->m_awaitingSanityCheck.erase(component);
+                DeleteIfUnused();
+            }
+        }
+
+        void EditorEntitySortListener::AwaitSanityCheck(EditorEntitySortComponent* component)
+        {
+            if (s_listener)
+            {
+                s_listener->m_awaitingSanityCheck.insert(component);
+            }
+        }
+
+        bool EditorEntitySortListener::IsPropagatingFor(const EditorEntitySortComponent& component)
+        {
+            return s_listener && s_listener->m_propagationInProgress &&
+                s_listener->m_propagationsBegun > component.m_propagationsBeforeJoining;
+        }
+
+        void EditorEntitySortListener::DeleteIfUnused()
+        {
+            if (s_listener && s_listener->m_components.empty() && !s_listener->m_notifying)
+            {
+                delete s_listener;
+                s_listener = nullptr;
+            }
+        }
+
+        void EditorEntitySortListener::OnEntityStreamLoadSuccess()
+        {
+            // A copy: a component's handling may end with components added or removed
+            const AZStd::vector<EditorEntitySortComponent*> components(m_components.begin(), m_components.end());
+            m_notifying = true;
+            for (EditorEntitySortComponent* component : components)
+            {
+                if (m_components.contains(component))
+                {
+                    component->OnEntityStreamLoadSuccess();
+                }
+            }
+            m_notifying = false;
+            DeleteIfUnused();
+        }
+
+        void EditorEntitySortListener::OnPrefabInstancePropagationBegin()
+        {
+            ++m_propagationsBegun;
+            m_propagationInProgress = true;
+        }
+
+        void EditorEntitySortListener::OnPrefabInstancePropagationEnd()
+        {
+            m_propagationInProgress = false;
+
+            // Only the components activated since the last propagation have something to do at its end
+            const AZStd::vector<EditorEntitySortComponent*> awaiting(m_awaitingSanityCheck.begin(), m_awaitingSanityCheck.end());
+            m_awaitingSanityCheck.clear();
+            m_notifying = true;
+            for (EditorEntitySortComponent* component : awaiting)
+            {
+                if (m_components.contains(component))
+                {
+                    component->OnPrefabInstancePropagationEnd();
+                }
+            }
+            m_notifying = false;
+            DeleteIfUnused();
+        }
+
+        // ==============================================================================================================
+        // The component
+        // ==============================================================================================================
+
         void EditorEntitySortComponent::Reflect(AZ::ReflectContext* context)
         {
             if (auto serializeContext = azrtti_cast<AZ::SerializeContext*>(context))
@@ -134,8 +286,14 @@ namespace AzToolsFramework
         {
             // We disconnect from the bus here because we need to be able to respond even if the entity and component are not active
             // This is a special case for certain EditorComponents only!
-            EditorEntityContextNotificationBus::Handler::BusDisconnect();
+            EditorEntitySortListener::Remove(this);
             EditorEntitySortRequestBus::Handler::BusDisconnect();
+        }
+
+        bool EditorEntitySortComponent::IgnoresIncomingOrderChanges() const
+        {
+            // Order changes that come with a prefab propagation are not authored: they are ignored
+            return EditorEntitySortListener::IsPropagatingFor(*this);
         }
 
         EntityOrderArray EditorEntitySortComponent::GetChildEntityOrderArray()
@@ -160,7 +318,7 @@ namespace AzToolsFramework
         {
             AZ_PROFILE_FUNCTION(AzToolsFramework);
 
-            if (m_ignoreIncomingOrderChanges)
+            if (IgnoresIncomingOrderChanges())
             {
                 return true;
             }
@@ -221,7 +379,7 @@ namespace AzToolsFramework
         {
             AZ_PROFILE_FUNCTION(AzToolsFramework);
 
-            if (m_ignoreIncomingOrderChanges)
+            if (IgnoresIncomingOrderChanges())
             {
                 return true;
             }
@@ -351,15 +509,8 @@ namespace AzToolsFramework
             }
         }
 
-        void EditorEntitySortComponent::OnPrefabInstancePropagationBegin()
-        {
-            m_ignoreIncomingOrderChanges = true;
-        }
-
         void EditorEntitySortComponent::OnPrefabInstancePropagationEnd()
         {
-            m_ignoreIncomingOrderChanges = false;
-
             if (m_shouldSanityCheckStateAfterPropagation)
             {
                 SanitizeOrderEntryArray();
@@ -383,14 +534,15 @@ namespace AzToolsFramework
             // We connect to the bus here because we need to be able to respond even if the entity and component are not active
             // This is a special case for certain EditorComponents only!
             EditorEntitySortRequestBus::Handler::BusConnect(GetEntityId());
-            EditorEntityContextNotificationBus::Handler::BusConnect();
-            AzToolsFramework::Prefab::PrefabPublicNotificationBus::Handler::BusConnect();
+            // One listener hears the editor-wide notifications for every sort component
+            EditorEntitySortListener::Add(this);
         }
 
         void EditorEntitySortComponent::Activate()
         {
             // Run the post-serialize handler because PostLoad won't be called automatically
             m_shouldSanityCheckStateAfterPropagation = true;
+            EditorEntitySortListener::AwaitSanityCheck(this);
 
             // Send out that the order for our entity is now updated
             EditorEntitySortNotificationBus::Event(GetEntityId(), &EditorEntitySortNotificationBus::Events::ChildEntityOrderArrayUpdated);
