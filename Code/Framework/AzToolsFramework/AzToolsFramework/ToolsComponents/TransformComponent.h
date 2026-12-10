@@ -159,7 +159,8 @@ namespace AzToolsFramework
 
             void BuildGameEntity(AZ::Entity* gameEntity) override;
 
-            void UpdateCachedWorldTransform();
+            //! markDirty: whether a changed cached world transform marks the entity dirty (not for a parent's change).
+            void UpdateCachedWorldTransform(bool markDirty = true);
             void ClearCachedWorldTransform();
 
             // SliceEntityHierarchyRequestBus
@@ -176,6 +177,10 @@ namespace AzToolsFramework
             void OnTransformChanged(const AZ::Transform& local, const AZ::Transform& world) override;
 
             void OnTransformChanged(); //convenience
+
+            //! Takes in a change of this entity's world transform and tells everyone who listens: its own transform
+            //! changed (ownChange), or a parent's did (the TransformNotificationBus handler above).
+            void HandleTransformChanged(const AZ::Transform& parentWorld, bool ownChange);
 
             // TransformHierarchyInformationBus
             void GatherChildren(AZStd::vector<AZ::EntityId>& children) override;

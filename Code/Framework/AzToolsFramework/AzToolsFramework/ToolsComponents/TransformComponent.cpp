@@ -280,25 +280,36 @@ namespace AzToolsFramework
             m_childChangedEvent.Signal(changeType, entityId);
         }
 
-        // This is called when our transform changes directly, or our parent's has changed.
+        // TransformNotificationBus: our parent's transform has changed.
         void TransformComponent::OnTransformChanged(const AZ::Transform& /*local*/, const AZ::Transform& world)
+        {
+            HandleTransformChanged(world, /*ownChange=*/false);
+        }
+
+        // This is called when our transform changes directly (ownChange), or our parent's has changed.
+        void TransformComponent::HandleTransformChanged(const AZ::Transform& parentWorld, bool ownChange)
         {
             m_localTransformDirty = true;
             m_worldTransformDirty = true;
 
             if (const AZ::Entity* entity = GetEntity())
             {
-                SetDirty();
+                // A parent's change leaves nothing to save in this entity: its own transform data is as it was. Marking
+                // it dirty would send every entity under an edited one through the undo system's change detection.
+                if (ownChange)
+                {
+                    SetDirty();
+                }
 
                 // Update parent-relative transform.
                 const auto& localTM = GetLocalTM();
-                const auto worldTM = world * localTM;
+                const auto worldTM = parentWorld * localTM;
 
                 if (m_parentEntityId.IsValid())
                 {
                     // If the parent entity is invalid, the world position of the entity shouldn't be cached as this can be later used in
                     // calculating the local translation of the entity when activated under a different parent.
-                    UpdateCachedWorldTransform();
+                    UpdateCachedWorldTransform(/*markDirty=*/ownChange);
                 }
 
                 AZ::TransformNotificationBus::Event(
@@ -325,25 +336,18 @@ namespace AzToolsFramework
             if (!m_suppressTransformChangedEvent)
             {
                 auto parent = GetParentTransformComponent();
-                if (parent)
-                {
-                    OnTransformChanged(parent->GetLocalTM(), parent->GetWorldTM());
-                }
-                else
-                {
-                    OnTransformChanged(AZ::Transform::Identity(), AZ::Transform::Identity());
-                }
+                HandleTransformChanged(parent ? parent->GetWorldTM() : AZ::Transform::Identity(), /*ownChange=*/true);
             }
         }
 
-        void TransformComponent::UpdateCachedWorldTransform()
+        void TransformComponent::UpdateCachedWorldTransform(bool markDirty)
         {
             const AZ::Transform& worldTransform = GetWorldTM();
             if (m_cachedWorldTransformParent != m_parentEntityId || !worldTransform.IsClose(m_cachedWorldTransform))
             {
                 m_cachedWorldTransformParent = GetParentId();
                 m_cachedWorldTransform = GetWorldTM();
-                if (GetEntity())
+                if (markDirty && GetEntity())
                 {
                     SetDirty();
                 }
@@ -897,7 +901,7 @@ namespace AzToolsFramework
                     m_initialized = true;
                     // If this is the first time this entity is being activated, manually compute OnTransformChanged
                     // this can occur when either the entity first created or undo/redo command is performed
-                    OnTransformChanged(AZ::Transform::Identity(), parentTransform->GetWorldTM());
+                    HandleTransformChanged(parentTransform->GetWorldTM(), /*ownChange=*/true);
                 }
                 m_suppressTransformChangedEvent = suppressTransformChangedEvent;
 
@@ -958,14 +962,8 @@ namespace AzToolsFramework
         {
             if (!m_suppressTransformChangedEvent)
             {
-                if (auto parent = GetParentTransformComponent())
-                {
-                    OnTransformChanged(parent->GetLocalTM(), parent->GetWorldTM());
-                }
-                else
-                {
-                    OnTransformChanged(AZ::Transform::Identity(), AZ::Transform::Identity());
-                }
+                auto parent = GetParentTransformComponent();
+                HandleTransformChanged(parent ? parent->GetWorldTM() : AZ::Transform::Identity(), /*ownChange=*/true);
 
                 return true;
             }
