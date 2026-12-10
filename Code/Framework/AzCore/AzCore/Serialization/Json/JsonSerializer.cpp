@@ -7,6 +7,7 @@
  */
 
 #include <AzCore/Asset/AssetSerializer.h>
+#include <AzCore/Math/CrcRuntime.h>
 #include <AzCore/RTTI/AttributeReader.h>
 #include <AzCore/Serialization/SerializeContext.h>
 #include <AzCore/Serialization/Json/JsonSerializer.h>
@@ -531,7 +532,7 @@ namespace AZ
     rapidjson::Value JsonSerializer::StoreTypeName(const SerializeContext::ClassData& classData, const Uuid& typeId, JsonSerializerContext& context)
     {
         rapidjson::Value result;
-        AZStd::vector<Uuid> ids = context.GetSerializeContext()->FindClassId(Crc32(classData.m_name));
+        AZStd::vector<Uuid> ids = context.GetSerializeContext()->FindClassId(Crc32AtRuntime(classData.m_name));
         if (ids.size() <= 1)
         {
             result = rapidjson::StringRef(classData.m_name);

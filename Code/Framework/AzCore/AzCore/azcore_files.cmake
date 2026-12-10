@@ -303,6 +303,7 @@ set(FILES
     Math/Crc.inl
     Math/Crc.h
     Math/CrcInternal.h
+    Math/CrcRuntime.h
     Math/CrcSerializer.h
     Math/CrcSerializer.cpp
     Math/DocsMath.h

@@ -7,6 +7,7 @@
  */
 
 #include "AzCore/RTTI/TypeInfo.h"
+#include <AzCore/Math/CrcRuntime.h>
 #include <AzCore/Math/UuidSerializer.h>
 #include <AzCore/RTTI/AttributeReader.h>
 #include <AzCore/Serialization/SerializeContext.h>
@@ -207,7 +208,7 @@ namespace AZ
             {
                 continue;
             }
-            Crc32 nameCrc(name);
+            const Crc32 nameCrc = Crc32AtRuntime(name);
             ElementDataResult foundElementData = FindElementByNameCrc(*context.GetSerializeContext(), object, classData, nameCrc);
 
             ScopedContextPath subPath(context, name);
@@ -842,7 +843,7 @@ namespace AZ
             typeName.remove_prefix(AZStd::find_if(typeName.begin(), typeName.end(), spaceCheck) - typeName.begin());
             typeName.remove_suffix(AZStd::find_if(typeName.rbegin(), typeName.rend(), spaceCheck) - typeName.rbegin());
 
-            Crc32 nameCrc = Crc32(typeName);
+            const Crc32 nameCrc = Crc32AtRuntime(typeName);
             AZStd::vector<Uuid> typeIdCandidates = context.GetSerializeContext()->FindClassId(nameCrc);
             if (typeIdCandidates.empty())
             {
