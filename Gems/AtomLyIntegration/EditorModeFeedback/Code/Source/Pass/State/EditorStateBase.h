@@ -57,6 +57,10 @@ namespace AZ::Render
         //! Returns the entities that should be rendered to the entity mask for this editor state.
         [[nodiscard]] virtual AzToolsFramework::EntityIdList GetMaskedEntities() const = 0;
 
+        //! A number that changes whenever GetMaskedEntities would return other entities than before, so that what was
+        //! made of them can be kept meanwhile. 0: the state cannot tell, and its entities are asked for every frame.
+        virtual AZ::u64 GetMaskedEntitiesRevision() const { return 0; }
+
         //! Returns the name of this editor state.
         const AZStd::string& GetStateName() const;
 

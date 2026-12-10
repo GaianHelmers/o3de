@@ -109,13 +109,14 @@ namespace AZ
                 return;
             }
 
-            const auto entityMaskMap = m_editorStatePassSystem->GetEntitiesForEditorStates();
+            const auto& entityMaskMap = m_editorStatePassSystem->GetEntitiesForEditorStates();
+            const AZ::u64 entitiesRevision = m_editorStatePassSystem->GetEntitiesRevision();
             for (const auto& [mask, entities] : entityMaskMap)
             {
                 if(auto it = m_maskRenderers.find(mask);
                     it != m_maskRenderers.end())
                 {
-                    it->second.RenderMaskEntities(m_maskMaterial, entities);
+                    it->second.RenderMaskEntities(m_maskMaterial, entities, entitiesRevision);
                 } 
             }
         }

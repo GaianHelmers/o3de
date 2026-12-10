@@ -34,8 +34,15 @@ namespace AZ::Render
         //! Adds the editor state effect parent passes to the specified render pipeline.
         void AddPassesToRenderPipeline(RPI::RenderPipeline* renderPipeline);
 
-        //! Returns the map of masks to the entities to be rendered to those masks.
-        EntityMaskMap GetEntitiesForEditorStates() const;
+        //! Returns the map of masks to the entities to be rendered to those masks. The map is kept from call to call while
+        //! every enabled state reports its entities unchanged (EditorStateBase::GetMaskedEntitiesRevision).
+        const EntityMaskMap& GetEntitiesForEditorStates();
+
+        //! A number that changes whenever GetEntitiesForEditorStates has made its map anew.
+        AZ::u64 GetEntitiesRevision() const
+        {
+            return m_entitiesRevision;
+        }
 
         //! Configures the editor state pass instances for the specified render pipeline.
         void ConfigureStatePassesForPipeline(RPI::RenderPipeline* renderPipeline);
@@ -58,6 +65,11 @@ namespace AZ::Render
     private:
         //! Parent passes for each editor state (ordering in vector is ordering of rendering).
         EditorStateList m_editorStates;
+
+        //! The map GetEntitiesForEditorStates returned last, each state's revision of its entities then, and the map's own.
+        EntityMaskMap m_entityMaskMap;
+        AZStd::vector<AZ::u64> m_stateRevisions;
+        AZ::u64 m_entitiesRevision = 0;
 
         //! Set of all masks used by this pass system.
         AZStd::unordered_set<Name> m_masks;

@@ -23,12 +23,16 @@ namespace AZ::Render
         EditorStateMaskRenderer(const Name& name);
 
         //! Renders the specified entities to this mask.
-        void RenderMaskEntities(Data::Instance<RPI::Material> maskMaterial, const AzToolsFramework::EntityIdSet& entityIds);
+        //! @param entitiesRevision A number that changes whenever entityIds do: while it is the same as at the last call,
+        //! the drawables made then are still the right ones.
+        void RenderMaskEntities(
+            Data::Instance<RPI::Material> maskMaterial, const AzToolsFramework::EntityIdSet& entityIds, AZ::u64 entitiesRevision);
     private:
 
         //! The drawable components of the entities tagged for rendering to this mask.
         AZStd::unordered_map<EntityId, DrawableMeshEntity> m_drawableEntities;
 
         Name m_drawTag; //!< The draw tag for this mask.
+        AZ::u64 m_entitiesRevision = 0; //!< The revision of the entities m_drawableEntities was made for.
     };
 } // namespace AZ::Render

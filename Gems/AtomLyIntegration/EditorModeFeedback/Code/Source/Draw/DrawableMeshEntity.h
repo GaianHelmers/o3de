@@ -58,6 +58,8 @@ namespace AZ::Render
             const MeshFeatureProcessorInterface* featureProcessor) const;
 
         EntityId m_entityId;
+        RPI::Scene* m_scene = nullptr; //!< The entity's scene, looked up at the first draw.
+        const MeshFeatureProcessorInterface* m_featureProcessor = nullptr; //!< That scene's mesh feature processor.
         const MeshFeatureProcessorInterface::MeshHandle* m_meshHandle = nullptr;
         Data::Instance<RPI::Material> m_maskMaterial = nullptr;
         Name m_drawList;

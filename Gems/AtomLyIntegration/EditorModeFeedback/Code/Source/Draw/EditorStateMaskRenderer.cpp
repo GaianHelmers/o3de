@@ -16,25 +16,32 @@ namespace AZ::Render
     }
 
     void EditorStateMaskRenderer::RenderMaskEntities(
-        Data::Instance<RPI::Material> maskMaterial, const AzToolsFramework::EntityIdSet& entityIds)
+        Data::Instance<RPI::Material> maskMaterial, const AzToolsFramework::EntityIdSet& entityIds, AZ::u64 entitiesRevision)
     {
         if (entityIds.empty())
         {
             m_drawableEntities.clear();
+            m_entitiesRevision = entitiesRevision;
             return;
         }
 
-        // Erase any drawable entity meshes not in the provided list of entities
-        erase_if(m_drawableEntities, [&entityIds](const auto& elem) { return !entityIds.contains(elem.first); });
-
-        // Construct the drawable entity meshes for entities not in the drawable entity cache
-        for (const auto& entityId : entityIds)
+        // The drawables match the entities they were made for: only other entities need them matched again.
+        if (entitiesRevision != m_entitiesRevision)
         {
-            if (m_drawableEntities.find(entityId) == m_drawableEntities.end())
+            m_entitiesRevision = entitiesRevision;
+
+            // Erase any drawable entity meshes not in the provided list of entities
+            erase_if(m_drawableEntities, [&entityIds](const auto& elem) { return !entityIds.contains(elem.first); });
+
+            // Construct the drawable entity meshes for entities not in the drawable entity cache
+            for (const auto& entityId : entityIds)
             {
-                m_drawableEntities.emplace(
-                    AZStd::piecewise_construct, AZStd::forward_as_tuple(entityId),
-                    AZStd::forward_as_tuple(entityId, maskMaterial, m_drawTag));
+                if (m_drawableEntities.find(entityId) == m_drawableEntities.end())
+                {
+                    m_drawableEntities.emplace(
+                        AZStd::piecewise_construct, AZStd::forward_as_tuple(entityId),
+                        AZStd::forward_as_tuple(entityId, maskMaterial, m_drawTag));
+                }
             }
         }
 

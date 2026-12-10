@@ -103,7 +103,15 @@ namespace AZ::Render
             return;
         }
 
-        const DrawableMetaData drawabaleMetaData(m_entityId);
+        // The entity's scene and its mesh feature processor are looked up at the first draw and kept; the view is the
+        // scene's own, every frame.
+        if (!m_scene)
+        {
+            const DrawableMetaData drawabaleMetaData(m_entityId);
+            m_scene = drawabaleMetaData.GetScene();
+            m_featureProcessor = drawabaleMetaData.GetFeatureProcessor();
+        }
+        const RPI::ViewPtr view = GetViewFromScene(m_scene);
 
         // If the mesh level of detail index has changed, rebuild the mesh draw packets with the new index
         if (!m_meshHandle || !m_meshHandle->IsValid())
@@ -111,27 +119,27 @@ namespace AZ::Render
             return;
         }
 
-        const auto model = drawabaleMetaData.GetFeatureProcessor()->GetModel(*m_meshHandle);
+        const auto model = m_featureProcessor->GetModel(*m_meshHandle);
 
         if (!model)
         {
             return;
         }
 
-        if (const auto modelLodIndex = GetModelLodIndex(drawabaleMetaData.GetView(), model);
+        if (const auto modelLodIndex = GetModelLodIndex(view, model);
             m_modelLodIndex != modelLodIndex)
         {
-            CreateOrUpdateMeshDrawPackets(drawabaleMetaData.GetFeatureProcessor(), modelLodIndex, model);
+            CreateOrUpdateMeshDrawPackets(m_featureProcessor, modelLodIndex, model);
         }
 
         AZ::RPI::DynamicDrawInterface* dynamicDraw = AZ::RPI::GetDynamicDraw();
         for (auto& drawPacket : m_meshDrawPackets)
         {
-            drawPacket.Update(*drawabaleMetaData.GetScene());
+            drawPacket.Update(*m_scene);
             if (auto* rhiDrawPacket = drawPacket.GetRHIDrawPacket();
                 rhiDrawPacket != nullptr)
             {
-                dynamicDraw->AddDrawPacket(drawabaleMetaData.GetScene(), rhiDrawPacket);
+                dynamicDraw->AddDrawPacket(m_scene, rhiDrawPacket);
             }
         }
     }

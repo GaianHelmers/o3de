@@ -16,6 +16,7 @@
 #include <Pass/Child/EditorModeOutlinePass.h>
 
 #include <Atom/RPI.Public/Pass/PassFilter.h>
+#include <AzCore/std/limits.h>
 #include <Atom/RPI.Public/RenderPipeline.h>
 
 namespace AZ::Render
@@ -193,24 +194,42 @@ namespace AZ::Render
         }
     }
 
-    EntityMaskMap EditorStatePassSystem::GetEntitiesForEditorStates() const
+    const EntityMaskMap& EditorStatePassSystem::GetEntitiesForEditorStates()
     {
-        EntityMaskMap entityMaskMap;
+        // Each state's revision of its entities. The map made last time holds while every state is as it was then, and
+        // none of the enabled ones is unable to tell (revision 0).
+        constexpr AZ::u64 DisabledState = AZStd::numeric_limits<AZ::u64>::max();
+        AZStd::vector<AZ::u64> stateRevisions;
+        stateRevisions.reserve(m_editorStates.size());
+        bool everyStateCanTell = true;
+        for (const auto& state : m_editorStates)
+        {
+            const AZ::u64 revision = state->IsEnabled() ? state->GetMaskedEntitiesRevision() : DisabledState;
+            everyStateCanTell = everyStateCanTell && revision != 0;
+            stateRevisions.push_back(revision);
+        }
+        if (everyStateCanTell && m_entitiesRevision != 0 && stateRevisions == m_stateRevisions)
+        {
+            return m_entityMaskMap;
+        }
 
+        m_entityMaskMap.clear();
         for (const auto& state : m_editorStates)
         {
             if (state->IsEnabled())
             {
                 const auto entityIds = state->GetMaskedEntities();
-                auto& mask = entityMaskMap[state->GetEntityMaskDrawList()];
+                auto& mask = m_entityMaskMap[state->GetEntityMaskDrawList()];
                 for (const auto& entityId : entityIds)
                 {
                     mask.insert(entityId);
                 }
             }
         }
+        m_stateRevisions = AZStd::move(stateRevisions);
+        ++m_entitiesRevision;
 
-        return entityMaskMap;
+        return m_entityMaskMap;
     }
 
     void EditorStatePassSystem::Update()

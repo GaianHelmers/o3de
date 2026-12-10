@@ -41,6 +41,27 @@ namespace AZ::Render
     SelectedEntityState::SelectedEntityState()
         : EditorStateBase(EditorState::EntitySelection, "EntitySelection", CreateSelectedEntityChildPasses(), SelectedEntityMaskName)
     {
+        AzToolsFramework::EditorEntityInfoNotificationBus::Handler::BusConnect();
+    }
+
+    SelectedEntityState::~SelectedEntityState()
+    {
+        AzToolsFramework::EditorEntityInfoNotificationBus::Handler::BusDisconnect();
+    }
+
+    void SelectedEntityState::OnEntityInfoResetEnd()
+    {
+        m_hierarchyChanged = true;
+    }
+
+    void SelectedEntityState::OnEntityInfoUpdatedAddChildEnd([[maybe_unused]] AZ::EntityId parentId, [[maybe_unused]] AZ::EntityId childId)
+    {
+        m_hierarchyChanged = true;
+    }
+
+    void SelectedEntityState::OnEntityInfoUpdatedRemoveChildEnd([[maybe_unused]] AZ::EntityId parentId, [[maybe_unused]] AZ::EntityId childId)
+    {
+        m_hierarchyChanged = true;
     }
 
     void SelectedEntityState::UpdatePassData([[maybe_unused]] RPI::ParentPass* parentPass)
@@ -56,11 +77,10 @@ namespace AZ::Render
         //}
     }
 
-    AzToolsFramework::EntityIdList SelectedEntityState::GetMaskedEntities() const
+    //! The selected entities and every entity under them.
+    static AzToolsFramework::EntityIdList WithDescendants(const AzToolsFramework::EntityIdList& initialSelectedEntityList)
     {
-        AzToolsFramework::EntityIdList initialSelectedEntityList, selectedEntityList;
-        AzToolsFramework::ToolsApplicationRequestBus::BroadcastResult(
-            initialSelectedEntityList, &AzToolsFramework::ToolsApplicationRequests::GetSelectedEntities);
+        AzToolsFramework::EntityIdList selectedEntityList;
 
         // Drill down any entity hierarchies to select all children of the currently selected entities 
         for (const auto& selectedEntityId : initialSelectedEntityList)
@@ -90,5 +110,34 @@ namespace AZ::Render
         }
 
         return selectedEntityList;
+    }
+
+    void SelectedEntityState::RefreshMaskedEntities() const
+    {
+        // Walking the hierarchy costs an EBus call for every entity under the selection: done for another selection
+        // or a changed hierarchy only, not every frame.
+        AzToolsFramework::EntityIdList selectedEntities;
+        AzToolsFramework::ToolsApplicationRequestBus::BroadcastResult(
+            selectedEntities, &AzToolsFramework::ToolsApplicationRequests::GetSelectedEntities);
+        if (m_maskedEntitiesRevision != 0 && !m_hierarchyChanged && selectedEntities == m_selectedEntities)
+        {
+            return;
+        }
+        m_maskedEntities = WithDescendants(selectedEntities);
+        m_selectedEntities = AZStd::move(selectedEntities);
+        m_hierarchyChanged = false;
+        ++m_maskedEntitiesRevision;
+    }
+
+    AzToolsFramework::EntityIdList SelectedEntityState::GetMaskedEntities() const
+    {
+        RefreshMaskedEntities();
+        return m_maskedEntities;
+    }
+
+    AZ::u64 SelectedEntityState::GetMaskedEntitiesRevision() const
+    {
+        RefreshMaskedEntities();
+        return m_maskedEntitiesRevision;
     }
 } // namespace AZ::Render
